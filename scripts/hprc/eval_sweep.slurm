@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=gatesac_eval
-#SBATCH --account=132702223356
+#SBATCH --account=142702220759
 #SBATCH --array=0-49
 #SBATCH --time=01:00:00
 #SBATCH --ntasks=1
@@ -11,6 +11,7 @@
 module restore gatesac_env
 source $SCRATCH/venvs/ssl/bin/activate
 export MPLCONFIGDIR=$SCRATCH/tmp/mpl
+mkdir -p logs runs/eval $SCRATCH/tmp/mpl
 cd "$SLURM_SUBMIT_DIR"
 
 CONFIGS=(b1_sac b2_saclag b3_mbpo_h1 b3_mbpo_h3 b3_mbpo_h5 b3_mbpo_h7 a1_penalty a2_gate a3_unaware_gate g_gatesac)

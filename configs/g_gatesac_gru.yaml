@@ -6,9 +6,9 @@ agent:
   model_type: gru
   gru_policy: true
   n_members: 5
-  elite_k: 4
+  elite_k: 3
   model_hidden: 256
   model_init_updates: 8000
-  model_max_updates: 2500
+  model_max_updates: 1500
   seq_len: 10
   ctx_len: 4

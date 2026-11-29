@@ -47,8 +47,10 @@ class _BaseEnsemble(nn.Module):
 
         self.max_logvar = nn.Parameter(torch.full((1, 1, self.n_gauss), 0.5))
         self.min_logvar = nn.Parameter(torch.full((1, 1, self.n_gauss), -10.0))
-        for name in ["in_mu", "in_std", "out_mu", "out_std"]:
-            self.register_buffer(name, torch.zeros(1))
+        self.register_buffer("in_mu", torch.zeros(obs_dim + act_dim))
+        self.register_buffer("in_std", torch.ones(obs_dim + act_dim))
+        self.register_buffer("out_mu", torch.zeros(self.n_gauss))
+        self.register_buffer("out_std", torch.ones(self.n_gauss))
         self.register_buffer("cost_log_pw", torch.tensor(0.0))
         self.register_buffer("elites", torch.arange(self.elite_k, dtype=torch.long))
 

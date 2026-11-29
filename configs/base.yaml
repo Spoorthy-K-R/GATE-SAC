@@ -30,7 +30,7 @@ agent:
   use_model: false
 
 train:
-  total_steps: 200000
+  total_steps: 150000
   failure_frac: 0.7          # share of episodes drawn from the BC failure set
   bc_init: true
   seed_buffer_with_demos: true

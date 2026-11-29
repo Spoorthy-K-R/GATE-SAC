@@ -1,4 +1,4 @@
-# Shared by every model-based method (v3): 7-member elite ensemble, recency fit, real_ratio taper
+# Shared by every model-based method (v3): 5-member elite ensemble, recency fit, real_ratio taper
 base: base.yaml
 sac: {gradient_steps: 2}
 agent:
@@ -7,15 +7,16 @@ agent:
   bc_reg_anneal_updates: 150000  # 75,000 env steps at gradient_steps=2, then holds bc_reg_min
   use_model: true
   model_type: mlp
-  n_members: 7
-  elite_k: 5
-  model_hidden: 512
+  n_members: 5
+  elite_k: 3
+  model_hidden: 256
   model_layers: 4
   model_train_freq: 250
-  model_init_updates: 30000
-  model_max_updates: 10000
+  model_init_updates: 12000
+  model_max_updates: 2000
   model_recent_window: 50000
   model_recent_frac: 0.5
+  model_pool_size: 150000
   rollout_recent_frac: 0.7
   real_ratio: 0.5
   real_ratio_final: 0.85

@@ -10,6 +10,7 @@ tuning, environment loop, logging and checkpointing. Added on top:
 * optional MLP or GRU world-model ensemble + gated/penalized imagined rollouts mixed via tapered `real_ratio`.
 """
 from collections import deque
+from pathlib import Path
 
 import numpy as np
 import torch as th
@@ -83,15 +84,16 @@ class CostReplayBuffer(ReplayBuffer):
         pick_all = np.random.randint(0, n, size=batch_size - n_rec)
         return np.concatenate([pick_rec, pick_all])
 
-    def all_data(self, device, recent_window=0):
-        """Every stored real transition (n_envs = 1), for fitting the MLP world model."""
-        n = self.size_()
-        t = lambda x: th.as_tensor(x[:n, 0], dtype=th.float32, device=device)
-        done = self.dones[:n, 0] * (1 - self.timeouts[:n, 0])
+    def all_data(self, device, recent_window=0, idx=None):
+        """Stored real transitions (all, or indexed subset `idx`), for fitting the MLP world model."""
+        sel = slice(0, self.size_()) if idx is None else idx
+        t = lambda x: th.as_tensor(x[sel, 0], dtype=th.float32, device=device)
+        done = self.dones[sel, 0] * (1 - self.timeouts[sel, 0])
         out = dict(obs=t(self.observations), act=t(self.actions), rew=t(self.rewards), cost=t(self.costs),
                    next_obs=t(self.next_observations), done=th.as_tensor(done, dtype=th.float32, device=device))
         if recent_window > 0:
-            out["is_recent"] = th.as_tensor(self.recent_mask(recent_window), dtype=th.bool, device=device)
+            rmask = self.recent_mask(recent_window)
+            out["is_recent"] = th.as_tensor(rmask if idx is None else rmask[idx], dtype=th.bool, device=device)
         return out
 
     def gather_sequences(self, anchors, seq_len, device):
@@ -176,6 +178,7 @@ class SACLag(SAC):
         model_max_updates=10000,
         model_recent_window=50000,
         model_recent_frac=0.5,
+        model_pool_size=150000,
         rollout_recent_frac=0.7,
         real_ratio=0.5,
         real_ratio_final=0.85,
@@ -209,6 +212,7 @@ class SACLag(SAC):
         self.model_train_freq = model_train_freq
         self.model_init_updates, self.model_max_updates = model_init_updates, model_max_updates
         self.model_recent_window, self.model_recent_frac = model_recent_window, model_recent_frac
+        self.model_pool_size = model_pool_size
         self.rollout_recent_frac = rollout_recent_frac
         self.real_ratio, self.real_ratio_final = real_ratio, real_ratio_final
         self.real_ratio_anneal_start = real_ratio_anneal_start
@@ -256,11 +260,12 @@ class SACLag(SAC):
         self.imagined = None
         self._last_model_step = -np.inf
         self._episodes = deque(maxlen=self.cost_window)
+        self._n_demos = 0
 
     def _excluded_save_params(self):
         return super()._excluded_save_params() + [
             "cost_critic", "cost_critic_target", "bc_actor", "ensemble", "ensemble_opt", "unc_ref", "imagined",
-            "_episodes", "bc_actor_path"]
+            "_episodes", "bc_actor_path", "_n_demos"]
 
     def _get_torch_save_params(self):
         state_dicts, variables = super()._get_torch_save_params()
@@ -273,6 +278,66 @@ class SACLag(SAC):
             done = bool(demos["terminated"][i] or demos["truncated"][i])
             self.replay_buffer.add(demos["obs"][i:i + 1], demos["next_obs"][i:i + 1], demos["action"][i:i + 1],
                                    demos["reward"][i:i + 1], np.array([done]), [info])
+        self._n_demos = self.replay_buffer.size_()
+
+    def save_resume(self, resume_dir):
+        """Persist lightweight state + post-demo RL transitions so preempted jobs can resume."""
+        d = Path(resume_dir)
+        d.mkdir(parents=True, exist_ok=True)
+        self.save(d / "model")
+        rb = self.replay_buffer
+        if rb.full:
+            sel = np.concatenate([np.arange(rb.pos, rb.buffer_size), np.arange(0, rb.pos)])
+        else:
+            sel = slice(min(self._n_demos, rb.pos), rb.pos)
+        np.savez(
+            d / "rl_tail.npz",
+            wrapped=np.array([rb.full]),
+            obs=rb.observations[sel, 0],
+            next_obs=rb.next_observations[sel, 0],
+            action=rb.actions[sel, 0],
+            reward=rb.rewards[sel, 0],
+            cost=rb.costs[sel, 0],
+            done=rb.dones[sel, 0],
+            timeout=rb.timeouts[sel, 0],
+        )
+        state = dict(
+            lambda_c=self.lambda_c, _lam_i=self._lam_i, _prev_cost_err=self._prev_cost_err,
+            _last_model_step=self._last_model_step, episodes=list(self._episodes), n_demos=self._n_demos,
+        )
+        if self.ensemble is not None:
+            state["ensemble"] = self.ensemble.state_dict()
+            state["ensemble_opt"] = self.ensemble_opt.state_dict()
+            state["unc_ref"] = (self.unc_ref.median, self.unc_ref.threshold)
+        if self.imagined is not None:
+            state["imagined"] = {k: v.detach().cpu() for k, v in self.imagined.items()}
+        th.save(state, d / "state.pt")
+
+    def load_resume(self, resume_dir):
+        """Restore world model, Lagrange controller, and online RL transitions from `save_resume()`."""
+        d = Path(resume_dir)
+        state = th.load(d / "state.pt", map_location=self.device, weights_only=False)
+        self.lambda_c = state["lambda_c"]
+        self._lam_i = state["_lam_i"]
+        self._prev_cost_err = state["_prev_cost_err"]
+        self._last_model_step = state["_last_model_step"]
+        self._episodes = deque(state["episodes"], maxlen=self.cost_window)
+        self._n_demos = state["n_demos"]
+        if self.ensemble is not None and "ensemble" in state:
+            self.ensemble.load_state_dict(state["ensemble"])
+            self.ensemble_opt.load_state_dict(state["ensemble_opt"])
+            self.unc_ref.median, self.unc_ref.threshold = state["unc_ref"]
+        if "imagined" in state:
+            self.imagined = {k: v.to(self.device) for k, v in state["imagined"].items()}
+        tail = dict(np.load(d / "rl_tail.npz"))
+        if bool(tail["wrapped"][0]):
+            self.replay_buffer.reset()
+        for i in range(len(tail["obs"])):
+            info = {"cost": float(tail["cost"][i]), "TimeLimit.truncated": bool(tail["timeout"][i] > 0.5)}
+            self.replay_buffer.add(
+                tail["obs"][i:i + 1], tail["next_obs"][i:i + 1], tail["action"][i:i + 1],
+                tail["reward"][i:i + 1], np.array([bool(tail["done"][i] > 0.5)]), [info],
+            )
 
     # ------------------------------------------------------- lagrangian (real data)
     def _store_transition(self, replay_buffer, buffer_action, new_obs, reward, dones, infos):
@@ -337,14 +402,19 @@ class SACLag(SAC):
             ctx = self.replay_buffer.gather_sequences(start_idx, self.ctx_len, self.device)
             context = (ctx["obs"], ctx["act"], ctx["mask"])
         else:
-            data = self.replay_buffer.all_data(self.device, recent_window=recent_win)
+            fit_idx = None
+            if self._last_model_step >= 0 and n > self.model_pool_size:
+                fit_idx = self.replay_buffer.sample_indices(
+                    self.model_pool_size, recent_frac=self.model_recent_frac, recent_window=recent_win
+                )
+            data = self.replay_buffer.all_data(self.device, recent_window=recent_win, idx=fit_idx)
             fit = self.ensemble.fit(
                 data, self.ensemble_opt, max_updates=max_up, recent_frac=self.model_recent_frac
             )
             start_idx = self.replay_buffer.sample_indices(
                 self.rollout_cfg.batch_size, recent_frac=self.rollout_recent_frac, recent_window=recent_win
             )
-            start = data["obs"][start_idx]
+            start = th.as_tensor(self.replay_buffer.observations[start_idx, 0], dtype=th.float32, device=self.device)
             context = None
         self.imagined, stats = imagine(
             self.ensemble, self.actor, start, self.rollout_cfg, self.unc_ref, self.gamma, context=context

@@ -1,10 +1,10 @@
 #!/bin/bash
 #SBATCH --job-name=gatesac
-#SBATCH --account=142702220759        # Grace: 132702223356 | FASTER: 142702220759
+#SBATCH --account=142702220759        # FASTER: 142702220759 | Grace: 132702223356
 #SBATCH --partition=gpu
-#SBATCH --gres=gpu:a100:1
+#SBATCH --gres=gpu:1
 #SBATCH --array=0-49
-#SBATCH --time=08:00:00
+#SBATCH --time=05:30:00
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=24G
@@ -13,6 +13,7 @@
 module restore gatesac_env
 source $SCRATCH/venvs/ssl/bin/activate
 export MPLCONFIGDIR=$SCRATCH/tmp/mpl
+mkdir -p logs $SCRATCH/tmp/mpl
 cd "$SLURM_SUBMIT_DIR"
 
 CONFIGS=(b1_sac b2_saclag b3_mbpo_h1 b3_mbpo_h3 b3_mbpo_h5 b3_mbpo_h7 a1_penalty a2_gate a3_unaware_gate g_gatesac)
@@ -26,4 +27,5 @@ python -m gate_sac.train \
     --demos runs/demos.npz \
     --bc runs/bc/actor.pt \
     --seed $SEED \
+    --resume \
     --out runs/sweep/${CFG}_s${SEED}
