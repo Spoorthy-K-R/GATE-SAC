@@ -16,7 +16,7 @@ import torch
 from stable_baselines3.common.callbacks import CheckpointCallback
 from stable_baselines3.common.logger import configure
 
-from gate_sac.agents.sac_lag import GRUFeaturesExtractor, SACLag
+from gate_sac.agents.sac_lag import GRUSACPolicy, SACLag
 from gate_sac.bc.train_bc import ACTOR_NET_ARCH
 from gate_sac.data.splits import load_splits
 from gate_sac.envs.scenario_env import GateEnv, deep_update, load_config
@@ -89,7 +89,10 @@ def main():
 
     qf_arch = tr.get("qf_arch", [512, 512])
     policy_kwargs = dict(net_arch=dict(pi=ACTOR_NET_ARCH, qf=qf_arch))
+    policy_cls = "MlpPolicy"
     if agent_cfg.get("gru_policy", False):
+        from gate_sac.agents.sac_lag import GRUFeaturesExtractor
+        policy_cls = GRUSACPolicy
         policy_kwargs.update(
             features_extractor_class=GRUFeaturesExtractor,
             features_extractor_kwargs=dict(features_dim=256, frame_stack=env.frame_stack),
@@ -112,7 +115,7 @@ def main():
         print(f"Resuming {out} from step {model.num_timesteps} ({remaining} remaining)")
     else:
         model = SACLag(
-            "MlpPolicy", env, seed=a.seed, verbose=0, device=device,
+            policy_cls, env, seed=a.seed, verbose=0, device=device,
             learning_starts=tr.get("learning_starts", 0),
             policy_kwargs=policy_kwargs,
             **cfg["sac"], **agent_cfg,

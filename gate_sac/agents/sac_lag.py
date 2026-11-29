@@ -18,8 +18,9 @@ import torch.nn as nn
 import torch.nn.functional as F
 from stable_baselines3 import SAC
 from stable_baselines3.common.buffers import ReplayBuffer
-from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
+from stable_baselines3.common.torch_layers import BaseFeaturesExtractor, FlattenExtractor
 from stable_baselines3.common.utils import polyak_update
+from stable_baselines3.sac.policies import SACPolicy
 
 from gate_sac.agents.rollout import RolloutConfig, UncertaintyReference, imagine
 from gate_sac.models.ensemble import Ensemble, GRUEnsemble
@@ -45,6 +46,13 @@ class GRUFeaturesExtractor(BaseFeaturesExtractor):
         emb = self.norm(F.silu(self.proj(seq)))
         _, h_n = self.gru(emb)
         return F.silu(self.out(th.cat([emb[:, -1], h_n[-1]], dim=-1)))
+
+
+class GRUSACPolicy(SACPolicy):
+    """Use GRUFeaturesExtractor on the actor while keeping twin critics as FlattenExtractor MLPs."""
+
+    def make_critic(self, features_extractor=None):
+        return super().make_critic(features_extractor=FlattenExtractor(self.observation_space))
 
 
 class CostReplayBuffer(ReplayBuffer):
@@ -399,8 +407,11 @@ class SACLag(SAC):
                 self.rollout_cfg.batch_size, recent_frac=self.rollout_recent_frac, recent_window=recent_win
             )
             start = th.as_tensor(self.replay_buffer.observations[start_idx, 0], dtype=th.float32, device=self.device)
-            ctx = self.replay_buffer.gather_sequences(start_idx, self.ctx_len, self.device)
-            context = (ctx["obs"], ctx["act"], ctx["mask"])
+            if self.ctx_len > 0:
+                ctx = self.replay_buffer.gather_sequences(start_idx, self.ctx_len + 1, self.device)
+                context = (ctx["obs"][:, :-1], ctx["act"][:, :-1], ctx["mask"][:, :-1])
+            else:
+                context = None
         else:
             fit_idx = None
             if self._last_model_step >= 0 and n > self.model_pool_size:
@@ -521,7 +532,7 @@ class SACLag(SAC):
                 self.ent_coef_optimizer.zero_grad()
                 ent_coef_loss.backward()
                 self.ent_coef_optimizer.step()
-                self.log_ent_coef.data.clamp_(-10.0, 0.5)
+                self.log_ent_coef.data.clamp_(-10.0, -1.5)
             ent_coef = self._current_ent_coef()
 
             c_loss, qc_loss = self._update_critics(b, real_b, ent_coef, qc_max)
