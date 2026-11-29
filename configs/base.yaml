@@ -1,31 +1,39 @@
-# Shared settings for every RL method. Method files override only what differs.
-env: {}                      # GateScenarioEnv overrides (reward weights, horizon, ...)
+# Shared settings for every RL method (v3). Method files override only what differs.
+env: {}                      # Environment overrides (e.g. frame_stack, vehicle_config.lidar.num_others)
 
 sac:
   learning_rate: 3.0e-4
-  buffer_size: 300000
+  buffer_size: 500000        # >= demos (~290k) + RL steps (200k) so demos are never overwritten
   batch_size: 256
   gamma: 0.99
   tau: 0.005
   train_freq: 1
   gradient_steps: 1          # updates per env step (UTD); model-based methods raise this
-  ent_coef: auto
+  ent_coef: auto_0.05        # start near BC policy entropy scale so warmup Q remains positive
 
 agent:
   lagrangian: false
-  cost_budget: 1.0           # (collisions + out-of-road) per km
+  cost_budget_type: episode  # "episode" aligns directly with episodic cost critic Q_c in [0, 1]
+  cost_budget: 0.15          # max 15% episodes with crash / out-of-road
   lambda_init: 0.0
-  lambda_lr: 0.01
+  lambda_lr: 0.05
+  lambda_max: 50.0
+  lambda_kp: 0.5
+  lambda_kd: 0.0
   cost_window: 20
-  warmup_updates: 5000       # actor frozen while critics learn on BC-policy data
-  bc_reg: 1.0                # beta in beta * ||pi(s) - pi_BC(s)||^2, annealed to 0
-  bc_reg_anneal_updates: 50000
+  warmup_updates: 5000       # actor + lambda frozen while critics learn on BC-policy data
+  critic_pretrain_updates: 3000  # offline critic/cost-critic warmup on seeded demos before step 1
+  bc_reg: 1.0                # beta in beta * q_scale * ||pi(s_real) - pi_BC(s_real)||^2
+  bc_reg_min: 0.05           # persistent retention floor to prevent forgetting nominal scenes
+  bc_reg_anneal_updates: 75000
+  bc_scale_by_q: true
   use_model: false
 
 train:
-  total_steps: 100000
+  total_steps: 150000
   failure_frac: 0.7          # share of episodes drawn from the BC failure set
   bc_init: true
   seed_buffer_with_demos: true
-  checkpoint_every: 10000
+  qf_arch: [512, 512]
+  checkpoint_every: 25000
   log_interval: 10

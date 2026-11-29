@@ -59,3 +59,22 @@ class LogTrackingExpert:
         target_speed = max(speeds[min(t + 1, len(speeds) - 1)] + catchup, 0.0)
         throttle = np.clip(self.speed_gain * (target_speed - vehicle.speed), -1.0, 1.0)
         return np.array([steer, throttle], dtype=np.float32)
+
+
+class PPOExpertWrapper:
+    """Built-in MetaDrive PPO expert for procedural highway-loop environments."""
+
+    def __init__(self, env):
+        from metadrive.examples.ppo_expert.numpy_expert import expert
+        self.env = env
+        self._expert = expert
+
+    def act(self, obs=None):
+        return np.asarray(self._expert(self.env.unwrapped.agent), dtype=np.float32)
+
+
+def make_expert(env, data_dir=None):
+    """Select the appropriate expert controller for ScenarioNet or procedural highway."""
+    if str(data_dir or getattr(env, "data_dir", "")) == "highway":
+        return PPOExpertWrapper(env)
+    return LogTrackingExpert(env)

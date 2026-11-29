@@ -1,15 +1,17 @@
 """Closed-loop evaluation on a scenario split, with per-km safety metrics.
 
     python -m gate_sac.eval.evaluate --splits splits/waymo_sample.json --split test --bc runs/bc/actor.pt
-    python -m gate_sac.eval.evaluate --splits splits/waymo_sample.json --split test --model runs/G_s0/model_100000.zip
+    python -m gate_sac.eval.evaluate --splits splits/waymo_sample.json --split test --model runs/G_s0/model_final.zip
 """
 import argparse
 import json
+from pathlib import Path
 
 import numpy as np
 
 from gate_sac.data.splits import load_splits
-from gate_sac.envs.scenario_env import GateEnv
+from gate_sac.envs.expert import make_expert
+from gate_sac.envs.scenario_env import GateEnv, load_config
 
 
 def run_episodes(env, act_fn, scenarios, episodes_per_scenario=1):
@@ -52,10 +54,22 @@ def policy_act_fn(path, kind):
     return lambda obs: model.predict(obs, deterministic=True)[0]
 
 
+def _resolve_env_config(args):
+    if args.config:
+        return load_config(args.config).get("env")
+    if args.model:
+        cfg_json = Path(args.model).parent / "config.json"
+        if cfg_json.exists():
+            with open(cfg_json) as f:
+                return json.load(f).get("cfg", {}).get("env")
+    return None
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--splits", required=True)
     p.add_argument("--split", default="test")
+    p.add_argument("--config")
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--bc")
     g.add_argument("--model")
@@ -65,10 +79,9 @@ if __name__ == "__main__":
     a = p.parse_args()
 
     splits = load_splits(a.splits)
-    env = GateEnv(splits["data_dir"])
+    env = GateEnv(splits["data_dir"], env_config=_resolve_env_config(a))
     if a.expert:
-        from gate_sac.envs.expert import LogTrackingExpert
-        act_fn = LogTrackingExpert(env).act
+        act_fn = make_expert(env, splits["data_dir"]).act
     else:
         act_fn = policy_act_fn(a.bc or a.model, "bc" if a.bc else "sac")
     episodes = run_episodes(env, act_fn, splits[a.split], a.episodes_per_scenario)
@@ -76,5 +89,6 @@ if __name__ == "__main__":
     result = dict(summary=summarize(episodes), episodes=episodes)
     print(json.dumps(result["summary"], indent=1))
     if a.out:
+        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
         with open(a.out, "w") as f:
             json.dump(result, f, indent=1)
