@@ -1,0 +1,14 @@
+# G-GRU: GATE-SAC v3 with GRU world-model ensemble + GRU sequence actor/critic encoder (last 3 frames)
+base: g_gatesac.yaml
+env:
+  frame_stack: 3
+agent:
+  model_type: gru
+  gru_policy: true
+  n_members: 5
+  elite_k: 4
+  model_hidden: 256
+  model_init_updates: 8000
+  model_max_updates: 2500
+  seq_len: 10
+  ctx_len: 4

@@ -1,18 +1,25 @@
-"""MetaDrive ScenarioEnv (ScenarioNet / Waymo scenarios) with the GATE-SAC reward and cost.
+"""MetaDrive environments (ScenarioNet / Waymo + procedural Highway loop) with GATE-SAC rewards/costs.
 
 Reward  r = progress + speed - lane_deviation (+ success bonus).  No crash penalty: crashes and
         leaving the road enter only through the cost signal c, handled by the Lagrangian cost critic.
 Cost    c = 1 on vehicle/object/human crash or out-of-road (MetaDrive's built-in cost), else 0.
 
-`GateEnv` wraps the simulator so that every reset draws a scenario from a given index list
-(train / failure / test splits) and every finished episode reports per-km safety metrics.
+`GateEnv` wraps either `GateScenarioEnv` (Waymo / nuScenes) or `GateHighwayEnv` (`data_dir="highway"`
+procedural curved highway loop `BIG_BLOCK_SEQUENCE-CC`), handles optional frame stacking, scenario
+index sampling, and logs per-km + per-episode safety metrics in `info["ep_metrics"]`.
 """
+from collections import deque
+import copy
 import pickle
 from pathlib import Path
 
 import gymnasium as gym
 import numpy as np
+import yaml
+from metadrive.component.map.base_map import BaseMap
+from metadrive.component.map.pg_map import MapGenerateMethod
 from metadrive.engine.asset_loader import AssetLoader
+from metadrive.envs.metadrive_env import MetaDriveEnv
 from metadrive.envs.scenario_env import ScenarioEnv
 
 GATE_ENV_CONFIG = dict(
@@ -23,6 +30,24 @@ GATE_ENV_CONFIG = dict(
     success_reward=5.0,
     terminal_penalty=0.0,  # reward on crash / out-of-road; 0 so the cost is not double counted
 )
+
+
+def deep_update(base, new):
+    """Recursively merge nested dictionaries without mutating inputs."""
+    out = copy.deepcopy(base)
+    for k, v in (new or {}).items():
+        out[k] = deep_update(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def load_config(path):
+    """Load a YAML config with recursive `base:` inheritance."""
+    with open(path) as f:
+        cfg = yaml.safe_load(f)
+    base = cfg.pop("base", None)
+    if base:
+        cfg = deep_update(load_config(Path(path).parent / base), cfg)
+    return cfg
 
 
 class GateScenarioEnv(ScenarioEnv):
@@ -36,7 +61,7 @@ class GateScenarioEnv(ScenarioEnv):
                 crash_vehicle_done=True,
                 crash_object_done=True,
                 crash_human_done=True,
-                horizon=200,
+                horizon=300,
                 log_level=50,
             )
         )
@@ -68,31 +93,93 @@ class GateScenarioEnv(ScenarioEnv):
         return float(reward), step_info
 
 
+class GateHighwayEnv(MetaDriveEnv):
+    """Procedural curved highway loop (`BIG_BLOCK_SEQUENCE-CC`) with decoupled CMDP reward/cost."""
+
+    @classmethod
+    def default_config(cls):
+        config = super(GateHighwayEnv, cls).default_config()
+        config.update(
+            dict(
+                map_config={
+                    BaseMap.GENERATE_TYPE: MapGenerateMethod.BIG_BLOCK_SEQUENCE,
+                    BaseMap.GENERATE_CONFIG: "CC",
+                    BaseMap.LANE_NUM: 3,
+                },
+                traffic_density=0.1,
+                start_seed=0,
+                num_scenarios=100,
+                horizon=800,
+                log_level=50,
+                use_lateral_reward=True,
+                driving_reward=1.0,
+                speed_reward=0.1,
+                success_reward=5.0,
+                # Route safety violations purely through info["cost"] (same CMDP contract as ScenarioEnv).
+                out_of_road_penalty=0.0,
+                crash_vehicle_penalty=0.0,
+                crash_object_penalty=0.0,
+                crash_sidewalk_penalty=0.0,
+                vehicle_config=dict(
+                    lidar=dict(num_lasers=120, distance=50, num_others=0),
+                    side_detector=dict(num_lasers=12, distance=50),
+                ),
+            )
+        )
+        return config
+
+
 def dataset_size(data_dir) -> int:
+    if str(data_dir) == "highway":
+        return 100
     with open(Path(data_dir) / "dataset_summary.pkl", "rb") as f:
         return len(pickle.load(f))
 
 
 def resolve_data_dir(data_dir):
-    """`waymo` / `nuscenes` select the small sample sets bundled with MetaDrive."""
+    """`waymo` / `nuscenes` select bundled MetaDrive sets; `highway` selects procedural highway loop."""
     if data_dir in ("waymo", "nuscenes"):
         return AssetLoader.file_path(data_dir, unix_style=False)
+    if data_dir == "highway":
+        return "highway"
     return str(Path(data_dir).expanduser())
 
 
 class GateEnv(gym.Wrapper):
-    """Scenario sampling over an index list + per-episode safety metrics in `info["ep_metrics"]`.
+    """Scenario sampling, optional frame stacking, and per-episode safety metrics in `info["ep_metrics"]`.
 
     MetaDrive allows one simulator per process, so train and eval splits are switched with
     `set_scenarios` instead of creating a second env.
     """
 
     def __init__(self, data_dir, scenarios=None, seed=0, sequential=False, env_config=None):
-        data_dir = resolve_data_dir(data_dir)
-        n_total = dataset_size(data_dir)
-        config = dict(data_directory=data_dir, start_scenario_index=0, num_scenarios=n_total)
-        config.update(env_config or {})
-        super().__init__(GateScenarioEnv(config))
+        self.data_dir = str(data_dir)
+        raw_cfg = copy.deepcopy(env_config or {})
+        self.frame_stack = max(1, int(raw_cfg.pop("frame_stack", 1)))
+
+        if self.data_dir == "highway":
+            base_cfg = GateHighwayEnv.default_config().to_dict() if hasattr(GateHighwayEnv.default_config(), "to_dict") else dict(GateHighwayEnv.default_config())
+            # Ensure highway scenario pool covers all requested scenario indices cleanly.
+            max_idx = max(scenarios) + 1 if scenarios is not None and len(scenarios) else 100
+            n_total = max(100, max_idx)
+            config = deep_update(dict(num_scenarios=n_total), raw_cfg)
+            env = GateHighwayEnv(deep_update(dict(vehicle_config=base_cfg["vehicle_config"]), config))
+        else:
+            resolved = resolve_data_dir(data_dir)
+            n_total = dataset_size(resolved)
+            config = dict(data_directory=resolved, start_scenario_index=0, num_scenarios=n_total)
+            base_vc = GateScenarioEnv.default_config()["vehicle_config"]
+            if "vehicle_config" in raw_cfg:
+                raw_cfg["vehicle_config"] = deep_update(dict(base_vc), raw_cfg["vehicle_config"])
+            env = GateScenarioEnv(deep_update(config, raw_cfg))
+
+        super().__init__(env)
+        self.raw_obs_dim = int(self.env.observation_space.shape[0])
+        if self.frame_stack > 1:
+            low = np.tile(self.env.observation_space.low, self.frame_stack)
+            high = np.tile(self.env.observation_space.high, self.frame_stack)
+            self.observation_space = gym.spaces.Box(low=low, high=high, dtype=np.float32)
+        self._frames = deque(maxlen=self.frame_stack)
         self.rng = np.random.default_rng(seed)
         self.set_scenarios(range(n_total) if scenarios is None else scenarios, sequential)
 
@@ -106,6 +193,18 @@ class GateEnv(gym.Wrapper):
     def agent(self):
         return self.env.agent
 
+    def _stack(self, obs, reset=False):
+        obs = np.asarray(obs, dtype=np.float32)
+        if self.frame_stack == 1:
+            return obs
+        if reset:
+            self._frames.clear()
+            for _ in range(self.frame_stack):
+                self._frames.append(obs)
+        else:
+            self._frames.append(obs)
+        return np.concatenate(list(self._frames), axis=-1)
+
     def reset(self, *, seed=None, options=None):
         if seed is None:
             if self.sequential:
@@ -116,7 +215,7 @@ class GateEnv(gym.Wrapper):
         obs, info = self.env.reset(seed=seed)
         self._pos = np.array(self.agent.position)
         self._ep = dict(scenario=seed, ret=0.0, cost=0.0, metres=0.0, steps=0, speed_sum=0.0)
-        return obs, info
+        return self._stack(obs, reset=True), info
 
     def step(self, action):
         obs, reward, terminated, truncated, info = self.env.step(action)
@@ -143,4 +242,4 @@ class GateEnv(gym.Wrapper):
                 route_completion=float(info.get("route_completion", 0.0)),
                 timeout=float(truncated and not terminated),
             )
-        return obs, reward, terminated, truncated, info
+        return self._stack(obs, reset=False), reward, terminated, truncated, info

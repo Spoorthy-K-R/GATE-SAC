@@ -12,13 +12,17 @@ import torch
 import torch.nn as nn
 from PIL import Image
 
-from gate_sac.envs.expert import LogTrackingExpert
-from gate_sac.envs.scenario_env import GateEnv
+from gate_sac.envs.expert import make_expert
+from gate_sac.envs.scenario_env import GateEnv, load_config
 
 
 def load_standalone_bc(path, device="cpu"):
-    """Load BC actor weights directly into a pure PyTorch MLP (no SB3 import required)."""
+    """Load BC actor weights into a pure PyTorch MLP (or SB3 actor when GRU is enabled)."""
     ckpt = torch.load(path, map_location=device)
+    if ckpt.get("gru_policy"):
+        from gate_sac.bc.train_bc import load_bc_actor
+        actor = load_bc_actor(path, device)
+        return lambda obs: actor(torch.as_tensor(obs[None], dtype=torch.float32, device=device), deterministic=True)[0].detach().cpu().numpy()
     obs_dim = ckpt["obs_dim"]
     arch = ckpt.get("net_arch", {}).get("pi", [256, 256, 256])
     layers = []
@@ -152,16 +156,18 @@ def main():
     p.add_argument("--data", default="waymo")
     p.add_argument("--scenarios", type=int, nargs="+", default=[0, 1, 2])
     p.add_argument("--bc", default="runs/bc/actor.pt")
+    p.add_argument("--config")
     p.add_argument("--out-dir", default="runs/videos")
     p.add_argument("--gif-dir", default=None)
     a = p.parse_args()
 
     bc_act = load_standalone_bc(a.bc)
-    env = GateEnv(a.data, sequential=True)
-    expert = LogTrackingExpert(env, speed_gain=0.5)
+    env_cfg = load_config(a.config).get("env") if a.config else None
+    env = GateEnv(a.data, sequential=True, env_config=env_cfg)
+    expert = make_expert(env, a.data)
 
     for s in a.scenarios:
-        f_exp, m_exp = rollout_frames(env, expert.act, s, f"Log-Tracking Expert ({a.data} #{s})")
+        f_exp, m_exp = rollout_frames(env, expert.act, s, f"Expert ({a.data} #{s})")
         f_bc, m_bc = rollout_frames(env, bc_act, s, f"BC Policy B0 ({a.data} #{s})")
         both = combine_side_by_side(f_exp, f_bc)
         stem = f"{a.data}_scen{s}_expert_vs_bc"

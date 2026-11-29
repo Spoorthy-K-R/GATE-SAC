@@ -1,0 +1,5 @@
+# G-Others: GATE-SAC v3 with surrounding traffic positions & relative velocities (num_others=4)
+base: g_gatesac.yaml
+env:
+  vehicle_config:
+    lidar: {num_others: 4}

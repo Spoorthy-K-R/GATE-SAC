@@ -1,4 +1,4 @@
-"""Train one method of the experiment matrix (B1, B2, B3-H*, A1, A2, G) for one seed.
+"""Train one method of the experiment matrix (B1, B2, B3-H*, A1, A2, A3, G, G-GRU) for one seed.
 
     python -m gate_sac.train --config configs/g_gatesac.yaml --splits splits/waymo.json \
         --demos runs/demos.npz --bc runs/bc/actor.pt --seed 0 --out runs/G_s0
@@ -7,41 +7,23 @@ Checkpoints are written every `checkpoint_every` env steps; evaluate them with g
 (MetaDrive allows one simulator per process, so evaluation runs in separate processes).
 """
 import argparse
-import copy
 import json
 from pathlib import Path
 
 import numpy as np
 import torch
-import yaml
 from stable_baselines3.common.callbacks import CheckpointCallback
 from stable_baselines3.common.logger import configure
 
-from gate_sac.agents.sac_lag import SACLag
+from gate_sac.agents.sac_lag import GRUFeaturesExtractor, SACLag
 from gate_sac.bc.train_bc import ACTOR_NET_ARCH
 from gate_sac.data.splits import load_splits
-from gate_sac.envs.scenario_env import GateEnv
-
-
-def deep_update(base, new):
-    out = copy.deepcopy(base)
-    for k, v in (new or {}).items():
-        out[k] = deep_update(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
-    return out
-
-
-def load_config(path):
-    with open(path) as f:
-        cfg = yaml.safe_load(f)
-    base = cfg.pop("base", None)
-    if base:
-        cfg = deep_update(load_config(Path(path).parent / base), cfg)
-    return cfg
+from gate_sac.envs.scenario_env import GateEnv, deep_update, load_config
 
 
 def training_scenarios(splits, failure_frac):
     """Failure-set scenarios drawn with total probability `failure_frac`, the rest of train otherwise."""
-    failure = [s for s in splits["failure"] if s in set(splits["train"])]
+    failure = [s for s in splits.get("failure", []) if s in set(splits["train"])]
     normal = [s for s in splits["train"] if s not in set(failure)]
     if not failure or not normal:
         return splits["train"], None
@@ -58,6 +40,7 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", required=True)
     p.add_argument("--total-steps", type=int)
+    p.add_argument("--bc-init", choices=["true", "false"])
     a = p.parse_args()
 
     cfg = load_config(a.config)
@@ -76,15 +59,26 @@ def main():
     env.set_scenarios(scenarios, sequential=False, probs=probs)
 
     agent_cfg = dict(cfg["agent"])
-    if tr.get("bc_init", True):
+    use_bc_init = tr.get("bc_init", True) if a.bc_init is None else (a.bc_init == "true")
+    if use_bc_init:
         assert a.bc, "this config starts from BC: pass --bc"
         agent_cfg["bc_actor_path"] = a.bc
     else:
-        agent_cfg.update(warmup_updates=0, bc_reg=0.0)
+        agent_cfg.update(warmup_updates=0, bc_reg=0.0, bc_reg_min=0.0)
+    agent_cfg["frame_stack"] = env.frame_stack
+
+    qf_arch = tr.get("qf_arch", [512, 512])
+    policy_kwargs = dict(net_arch=dict(pi=ACTOR_NET_ARCH, qf=qf_arch))
+    if agent_cfg.get("gru_policy", False):
+        policy_kwargs.update(
+            features_extractor_class=GRUFeaturesExtractor,
+            features_extractor_kwargs=dict(features_dim=256, frame_stack=env.frame_stack),
+        )
+
     model = SACLag(
         "MlpPolicy", env, seed=a.seed, verbose=0, device="cuda" if torch.cuda.is_available() else "cpu",
         learning_starts=tr.get("learning_starts", 0),
-        policy_kwargs=dict(net_arch=dict(pi=ACTOR_NET_ARCH, qf=[256, 256])),
+        policy_kwargs=policy_kwargs,
         **cfg["sac"], **agent_cfg,
     )
     if a.demos and tr.get("seed_buffer_with_demos", True):

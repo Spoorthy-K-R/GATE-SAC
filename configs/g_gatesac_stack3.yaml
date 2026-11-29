@@ -1,0 +1,4 @@
+# G-Stack3: GATE-SAC v3 stacking the last 3 observation frames into MLP
+base: g_gatesac.yaml
+env:
+  frame_stack: 3

@@ -1,4 +1,4 @@
-"""Collect demonstrations from the log-tracking expert on the train split.
+"""Collect demonstrations from the matching expert (LogTrackingExpert or PPOExpert) on the train split.
 
 Executed actions get Gaussian noise (DART-style) so the data covers small recoveries; the BC label
 is always the clean expert action at the visited state. Every transition is saved, so the same file
@@ -12,8 +12,8 @@ from pathlib import Path
 import numpy as np
 
 from gate_sac.data.splits import load_splits
-from gate_sac.envs.expert import LogTrackingExpert
-from gate_sac.envs.scenario_env import GateEnv
+from gate_sac.envs.expert import make_expert
+from gate_sac.envs.scenario_env import GateEnv, load_config
 
 
 def collect(env, expert, scenarios, episodes_per_scenario, noise_std, seed=0):
@@ -42,6 +42,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--splits", required=True)
     p.add_argument("--split", default="train")
+    p.add_argument("--config")
     p.add_argument("--episodes-per-scenario", type=int, default=10)
     p.add_argument("--noise-std", type=float, default=0.1)
     p.add_argument("--out", required=True)
@@ -50,8 +51,9 @@ if __name__ == "__main__":
     from gate_sac.eval.evaluate import summarize
 
     splits = load_splits(a.splits)
-    env = GateEnv(splits["data_dir"])
-    data, episodes = collect(env, LogTrackingExpert(env), splits[a.split], a.episodes_per_scenario, a.noise_std)
+    env_cfg = load_config(a.config).get("env") if a.config else None
+    env = GateEnv(splits["data_dir"], env_config=env_cfg)
+    data, episodes = collect(env, make_expert(env, splits["data_dir"]), splits[a.split], a.episodes_per_scenario, a.noise_std)
     env.close()
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(a.out, **data)

@@ -1,20 +1,17 @@
-"""Imagined rollouts: fixed-horizon MBPO, the uncertainty gate, and the MOPO-style penalty.
+"""Imagined rollouts: fixed-horizon MBPO, uncertainty gate, MOPO penalty, and GRU rollout support.
 
 One function covers every model-based method in the experiment matrix:
 
     gate=False, penalty=0   -> fixed-horizon MBPO baseline (B3)
     gate=False, penalty>0   -> penalty only (A1)
     gate=True,  penalty=0   -> gate only (A2)
-    gate=True,  penalty>0   -> GATE-SAC (G)
+    gate=True,  penalty>0   -> cost_aware_gate=False (A3), cost_aware_gate=True -> GATE-SAC (G)
 
 Uncertainty is made unit-free with reference statistics of the *one-step* disagreement on real
-start states (EMA over rounds):  u_norm = u / median_ref.  The gate truncates a rollout as soon as
-u_norm exceeds the running p-th percentile of that reference: an adaptive threshold instead of a
-hand-tuned constant. The MOPO penalty r_tilde = r - lambda * u_norm is floored at +0.05 on positive
-rewards so uncertainty penalization cannot flip driving rewards negative in zero-terminal-penalty tasks.
-
-By default (`n_step=False`), kept imagined transitions are stored as standard 1-step MBPO transitions;
-setting `n_step=True` builds Dreamer-SAC multi-step discounted targets over each surviving rollout.
+start states (EMA over rounds):  u_norm = u / median_ref.  The gate truncates a rollout when
+u_norm exceeds the running p-th percentile of that reference. In cost-aware mode, steps with
+calibrated crash probability `cost_p >= 0.5` bypass uncertainty truncation and stop further
+rollout expansion cleanly without forcibly zeroing out Bellman discounts unless `done_p > 0.5`.
 """
 from dataclasses import dataclass
 
@@ -27,9 +24,10 @@ class RolloutConfig:
     batch_size: int = 5000  # number of real start states per round
     gate: bool = False
     gate_percentile: float = 80.0
-    cost_aware_gate: bool = False  # keep predicted crashes even if uncertain (ablation)
+    cost_aware_gate: bool = False  # retain predicted crashes even if uncertain
     penalty: float = 0.0  # lambda in r - lambda * u_norm
     n_step: bool = False
+    sample: bool = False
     ref_ema: float = 0.9
 
 
@@ -51,31 +49,37 @@ class UncertaintyReference:
 
 
 @torch.no_grad()
-def imagine(ensemble, actor, start_obs, cfg: RolloutConfig, ref: UncertaintyReference, gamma):
+def imagine(ensemble, actor, start_obs, cfg: RolloutConfig, ref: UncertaintyReference, gamma, context=None):
     B, H = len(start_obs), cfg.horizon
     obs = start_obs
+    hidden = ensemble.encode_context(*context) if (context is not None and hasattr(ensemble, "encode_context")) else None
     alive = torch.ones(B, dtype=torch.bool, device=obs.device)
     steps = dict(obs=[], act=[], rew=[], cost=[], next_obs=[], done=[], kept=[], u=[])
     for k in range(H):
         act, _ = actor.action_log_prob(obs)
-        next_obs, rew, cost_p, done_p, u = ensemble.step(obs, act)
+        if hidden is not None or hasattr(ensemble, "encode_context"):
+            (next_obs, rew, cost_p, done_p, u), hidden = ensemble.step(obs, act, hidden=hidden, sample=cfg.sample)
+        else:
+            next_obs, rew, cost_p, done_p, u = ensemble.step(obs, act, sample=cfg.sample)
         if k == 0:
             ref.update(u)
         u_norm = u / max(ref.median, 1e-12)
         keep = alive.clone()
+        pred_hazard = cost_p >= 0.5
         if cfg.gate:
             uncertain = u_norm > ref.threshold
             if cfg.cost_aware_gate:
-                uncertain &= cost_p < 0.5
+                uncertain &= ~pred_hazard
             keep &= ~uncertain
-        done = (done_p > 0.5) | (cfg.cost_aware_gate & (cost_p >= 0.5))
+        done = done_p > 0.5
         # Keep positive driving step rewards > 0 so MOPO pessimism never makes crashing (r=0) optimal.
         rew_pen = rew - cfg.penalty * u_norm
         if cfg.penalty > 0:
             rew_pen = torch.where(rew > 0, rew_pen.clamp_min(0.05), rew_pen.clamp_min(-1.0))
         for key, val in zip(steps, [obs, act, rew_pen, cost_p, next_obs, done.float(), keep, u_norm]):
             steps[key].append(val)
-        alive = keep & ~done
+        # Stop rolling forward past true termination or retained hazard predictions.
+        alive = keep & ~done & (~(cfg.cost_aware_gate & pred_hazard))
         obs = next_obs
         if not alive.any():
             break

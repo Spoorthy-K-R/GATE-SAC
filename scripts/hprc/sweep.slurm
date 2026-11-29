@@ -3,8 +3,8 @@
 #SBATCH --account=132702223356        # Grace: 132702223356 | FASTER: 142702220759
 #SBATCH --partition=gpu
 #SBATCH --gres=gpu:a100:1
-#SBATCH --array=0-44
-#SBATCH --time=04:00:00
+#SBATCH --array=0-49
+#SBATCH --time=08:00:00
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=24G
@@ -15,7 +15,7 @@ source $SCRATCH/venvs/ssl/bin/activate
 export MPLCONFIGDIR=$SCRATCH/tmp/mpl
 cd "$SLURM_SUBMIT_DIR"
 
-CONFIGS=(b1_sac b2_saclag b3_mbpo_h1 b3_mbpo_h3 b3_mbpo_h5 b3_mbpo_h7 a1_penalty a2_gate g_gatesac)
+CONFIGS=(b1_sac b2_saclag b3_mbpo_h1 b3_mbpo_h3 b3_mbpo_h5 b3_mbpo_h7 a1_penalty a2_gate a3_unaware_gate g_gatesac)
 N_SEEDS=5
 CFG=${CONFIGS[$((SLURM_ARRAY_TASK_ID / N_SEEDS))]}
 SEED=$((SLURM_ARRAY_TASK_ID % N_SEEDS))
