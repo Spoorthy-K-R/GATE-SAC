@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=gatesac
-#SBATCH --account=132702223356        # Grace: 132702223356 | FASTER: 142702220759
+#SBATCH --account=142702220759        # Grace: 132702223356 | FASTER: 142702220759
 #SBATCH --partition=gpu
 #SBATCH --gres=gpu:a100:1
 #SBATCH --array=0-49
