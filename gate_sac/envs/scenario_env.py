@@ -108,7 +108,7 @@ class GateHighwayEnv(MetaDriveEnv):
                 },
                 traffic_density=0.1,
                 start_seed=0,
-                num_scenarios=100,
+                num_scenarios=1000,
                 horizon=800,
                 log_level=50,
                 use_lateral_reward=True,
@@ -131,7 +131,7 @@ class GateHighwayEnv(MetaDriveEnv):
 
 def dataset_size(data_dir) -> int:
     if str(data_dir) == "highway":
-        return 100
+        return 1000
     with open(Path(data_dir) / "dataset_summary.pkl", "rb") as f:
         return len(pickle.load(f))
 
@@ -160,8 +160,8 @@ class GateEnv(gym.Wrapper):
         if self.data_dir == "highway":
             base_cfg = GateHighwayEnv.default_config().to_dict() if hasattr(GateHighwayEnv.default_config(), "to_dict") else dict(GateHighwayEnv.default_config())
             # Ensure highway scenario pool covers all requested scenario indices cleanly.
-            max_idx = max(scenarios) + 1 if scenarios is not None and len(scenarios) else 100
-            n_total = max(100, max_idx)
+            max_idx = max(scenarios) + 1 if scenarios is not None and len(scenarios) else 1000
+            n_total = max(1000, max_idx)
             config = deep_update(dict(num_scenarios=n_total), raw_cfg)
             env = GateHighwayEnv(deep_update(dict(vehicle_config=base_cfg["vehicle_config"]), config))
         else:
@@ -185,6 +185,11 @@ class GateEnv(gym.Wrapper):
 
     def set_scenarios(self, scenarios, sequential=False, probs=None):
         self.scenarios = np.asarray(list(scenarios), dtype=int)
+        if self.data_dir == "highway" and len(self.scenarios):
+            need = int(self.scenarios.max()) + 1
+            if need > self.env.num_scenarios:
+                self.env.num_scenarios = need
+                self.env.config["num_scenarios"] = need
         self.sequential = sequential
         self.probs = probs
         self._next = 0
