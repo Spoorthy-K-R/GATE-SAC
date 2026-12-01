@@ -13,7 +13,7 @@ __pycache__/
 .DS_Store
 waymo_sn8.zip
 
-# Keep large demos, intermediate checkpoints, resume states, TensorBoard events, and SLURM logs local
+# Keep large demos, intermediate checkpoints, resume states, TensorBoard events, backups, and SLURM logs local
 runs/demos.npz
 runs/sweep/*/model_*_steps.zip
 runs/sweep/*/events.out.tfevents.*
@@ -23,4 +23,7 @@ runs/hw/bc_*.pt
 runs/hw/*/model_*_steps.zip
 runs/hw/*/events.out.tfevents.*
 runs/hw/*/resume/
+runs/*_backup/
+runs/*_v1/
+runs/hw_old_*/
 logs/*.out
