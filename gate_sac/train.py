@@ -99,6 +99,7 @@ def main():
         )
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"Using device: {device}" + (f" ({torch.cuda.get_device_name(0)})" if device == "cuda" else ""), flush=True)
     resume_dir = out / "resume"
     resuming = bool(a.resume and (resume_dir / "state.pt").exists() and (resume_dir / "model.zip").exists())
     if resuming:

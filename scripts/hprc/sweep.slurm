@@ -7,10 +7,10 @@
 #SBATCH --time=05:30:00
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
-#SBATCH --mem=24G
+#SBATCH --mem=32G
 #SBATCH --output=logs/%x_%A_%a.out
 
-module restore gatesac_env
+module load GCCcore/12.3.0 Python/3.11.3
 source $SCRATCH/venvs/ssl/bin/activate
 export MPLCONFIGDIR=$SCRATCH/tmp/mpl
 mkdir -p logs $SCRATCH/tmp/mpl

@@ -107,11 +107,13 @@ if __name__ == "__main__":
         cfg = load_config(a.config)
         gru_policy = gru_policy or bool(cfg.get("agent", {}).get("gru_policy", False))
         frame_stack = a.frame_stack or int(cfg.get("env", {}).get("frame_stack", 1))
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"Training BC on device: {device}" + (f" ({torch.cuda.get_device_name(0)})" if device == "cuda" else ""), flush=True)
     ckpt = train_bc(
         dict(np.load(a.demos)),
         epochs=a.epochs,
         seed=a.seed,
-        device="cuda" if torch.cuda.is_available() else "cpu",
+        device=device,
         gru_policy=gru_policy,
         frame_stack=frame_stack,
     )
