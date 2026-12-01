@@ -1,0 +1,21 @@
+# Experimental GATE-SAC v3 candidate for 483-D 3-frame Waymo:
+# - gradient_steps=1 (matched to B2; prevents early 2x-UTD drift off BC)
+# - model_hidden=512 (removes 485->256 dynamics bottleneck), model_train_freq=500
+# - horizon=3, gentler real_ratio (0.75->0.90), mild penalty=0.01
+base: model_base.yaml
+sac:
+  gradient_steps: 1
+agent:
+  warmup_updates: 5000          # 5,000 env steps at gradient_steps=1
+  bc_reg_anneal_updates: 75000  # 75,000 env steps at gradient_steps=1
+  model_hidden: 512
+  model_train_freq: 500
+  model_init_updates: 20000
+  model_max_updates: 3000
+  real_ratio: 0.75
+  real_ratio_final: 0.90
+  rollout:
+    horizon: 3
+    gate: true
+    cost_aware_gate: true
+    penalty: 0.01
