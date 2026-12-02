@@ -1,33 +1,46 @@
 {
  "cfg": {
-  "env": {},
+  "env": {
+   "frame_stack": 3
+  },
   "sac": {
    "learning_rate": 0.0003,
-   "buffer_size": 300000,
+   "buffer_size": 750000,
    "batch_size": 256,
    "gamma": 0.99,
    "tau": 0.005,
    "train_freq": 1,
    "gradient_steps": 1,
-   "ent_coef": "auto"
+   "ent_coef": "auto_0.05"
   },
   "agent": {
    "lagrangian": false,
-   "cost_budget": 1.0,
+   "cost_budget_type": "episode",
+   "cost_budget": 0.15,
    "lambda_init": 0.0,
-   "lambda_lr": 0.01,
+   "lambda_lr": 0.05,
+   "lambda_max": 50.0,
+   "lambda_kp": 0.5,
+   "lambda_kd": 0.0,
    "cost_window": 20,
    "warmup_updates": 5000,
+   "critic_pretrain_updates": 3000,
    "bc_reg": 1.0,
-   "bc_reg_anneal_updates": 50000,
+   "bc_reg_min": 0.05,
+   "bc_reg_anneal_updates": 75000,
+   "bc_scale_by_q": true,
    "use_model": false
   },
   "train": {
-   "total_steps": 100000,
+   "total_steps": 150000,
    "failure_frac": 0.7,
    "bc_init": true,
    "seed_buffer_with_demos": true,
-   "checkpoint_every": 10000,
+   "qf_arch": [
+    512,
+    512
+   ],
+   "checkpoint_every": 25000,
    "log_interval": 10
   }
  },
@@ -38,6 +51,8 @@
   "bc": "runs/bc/actor.pt",
   "seed": 0,
   "out": "runs/sweep/b1_sac_s0",
-  "total_steps": null
+  "total_steps": null,
+  "bc_init": null,
+  "resume": true
  }
 }
