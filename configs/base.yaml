@@ -1,9 +1,9 @@
 # Shared settings for every RL method (v3). Method files override only what differs.
-env: {}                      # Environment overrides (e.g. frame_stack, vehicle_config.lidar.num_others)
+env: {frame_stack: 3}         # 3-frame stack (Highway winner; matches Waymo 483-D demos)
 
 sac:
   learning_rate: 3.0e-4
-  buffer_size: 500000        # >= demos (~290k) + RL steps (200k) so demos are never overwritten
+  buffer_size: 750000        # >= demos (~580k at 10 eps/scene) + RL steps (150k) so demos are never overwritten
   batch_size: 256
   gamma: 0.99
   tau: 0.005

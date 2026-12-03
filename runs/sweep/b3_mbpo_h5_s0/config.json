@@ -1,0 +1,83 @@
+{
+ "cfg": {
+  "env": {
+   "frame_stack": 3
+  },
+  "sac": {
+   "learning_rate": 0.0003,
+   "buffer_size": 750000,
+   "batch_size": 256,
+   "gamma": 0.99,
+   "tau": 0.005,
+   "train_freq": 1,
+   "gradient_steps": 2,
+   "ent_coef": "auto_0.05"
+  },
+  "agent": {
+   "lagrangian": true,
+   "cost_budget_type": "episode",
+   "cost_budget": 0.15,
+   "lambda_init": 0.0,
+   "lambda_lr": 0.05,
+   "lambda_max": 50.0,
+   "lambda_kp": 0.5,
+   "lambda_kd": 0.0,
+   "cost_window": 20,
+   "warmup_updates": 10000,
+   "critic_pretrain_updates": 3000,
+   "bc_reg": 1.0,
+   "bc_reg_min": 0.05,
+   "bc_reg_anneal_updates": 150000,
+   "bc_scale_by_q": true,
+   "use_model": true,
+   "model_type": "mlp",
+   "n_members": 5,
+   "elite_k": 3,
+   "model_hidden": 256,
+   "model_layers": 4,
+   "model_train_freq": 250,
+   "model_init_updates": 12000,
+   "model_max_updates": 2000,
+   "model_recent_window": 50000,
+   "model_recent_frac": 0.5,
+   "model_pool_size": 150000,
+   "rollout_recent_frac": 0.7,
+   "real_ratio": 0.5,
+   "real_ratio_final": 0.85,
+   "real_ratio_anneal_start": 50000,
+   "rollout": {
+    "horizon": 5,
+    "batch_size": 5000,
+    "gate": false,
+    "gate_percentile": 80,
+    "cost_aware_gate": false,
+    "penalty": 0.0,
+    "n_step": false,
+    "sample": false
+   }
+  },
+  "train": {
+   "total_steps": 150000,
+   "failure_frac": 0.7,
+   "bc_init": true,
+   "seed_buffer_with_demos": true,
+   "qf_arch": [
+    512,
+    512
+   ],
+   "checkpoint_every": 25000,
+   "log_interval": 10
+  }
+ },
+ "args": {
+  "config": "configs/b3_mbpo_h5.yaml",
+  "splits": "splits/waymo.json",
+  "demos": "runs/demos.npz",
+  "bc": "runs/bc/actor.pt",
+  "seed": 0,
+  "out": "runs/sweep/b3_mbpo_h5_s0",
+  "total_steps": null,
+  "bc_init": null,
+  "resume": true
+ }
+}

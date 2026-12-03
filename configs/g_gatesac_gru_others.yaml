@@ -1,0 +1,5 @@
+# G-GRU-Others: combines GRU temporal policy/world model (frame_stack=3) + nearby traffic (num_others=4)
+base: g_gatesac_gru.yaml
+env:
+  vehicle_config:
+    lidar: {num_others: 4}

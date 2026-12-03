@@ -15,7 +15,7 @@ import numpy as np
 from gate_sac.envs.scenario_env import resolve_data_dir
 
 
-def make_highway_splits(n_train=20, n_test=30, start_seed=0):
+def make_highway_splits(n_train=100, n_test=30, start_seed=0):
     """Disjoint procedural seed splits for the MetaDrive curved highway loop (Dreamer-SAC style)."""
     train = list(range(start_seed, start_seed + n_train))
     test = list(range(start_seed + n_train, start_seed + n_train + n_test))
@@ -66,7 +66,7 @@ if __name__ == "__main__":
     p.add_argument("--test-frac", type=float, default=0.2)
     p.add_argument("--min-ego-distance", type=float, default=20.0)
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--n-train", type=int, default=20)
+    p.add_argument("--n-train", type=int, default=100)
     p.add_argument("--n-test", type=int, default=30)
     a = p.parse_args()
     s = make_highway_splits(a.n_train, a.n_test, a.seed) if a.data == "highway" else \

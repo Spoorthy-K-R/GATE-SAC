@@ -13,8 +13,17 @@ __pycache__/
 .DS_Store
 waymo_sn8.zip
 
-# Keep 160 MB demos.npz, 3.7 GB intermediate 10k..100k checkpoints, TensorBoard events, and SLURM logs local
+# Keep large demos, intermediate checkpoints, resume states, TensorBoard events, backups, and SLURM logs local
 runs/demos.npz
 runs/sweep/*/model_*_steps.zip
 runs/sweep/*/events.out.tfevents.*
+runs/sweep/*/resume/
+runs/hw/demos_*.npz
+runs/hw/bc_*.pt
+runs/hw/*/model_*_steps.zip
+runs/hw/*/events.out.tfevents.*
+runs/hw/*/resume/
+runs/*_backup/
+runs/*_v1/
+runs/hw_old_*/
 logs/*.out
