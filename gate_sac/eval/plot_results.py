@@ -26,6 +26,7 @@ METHODS = [
     ("a3_unaware_gate", "A3: Unaware Gate", "#d62728"),
     ("g_gatesac", "G: GATE-SAC", "#2ca02c"),
     ("g_tuned", "G-Tuned (512)", "#0b6623"),
+    ("g_v4", "G-v4 (161D)", "#00897b"),
 ]
 
 SEEDS = (0, 1, 2)
@@ -107,7 +108,7 @@ def interp_series(run_dirs, col: str, grid: np.ndarray, smooth: int = 1):
 def load_checkpoints(eval_dir: Path, b0):
     """Load 25k..150k closed-loop test evaluations for s0 checkpoint progression."""
     curves = {}
-    for key in ("b2_saclag", "g_gatesac", "g_tuned"):
+    for key in ("b2_saclag", "g_gatesac", "g_tuned", "g_v4"):
         pts = [(0, b0["success_rate"] * 100.0)] if b0 else []
         pattern = str(eval_dir / f"{key}_s0_model_*_test.json")
         for fpath in glob.glob(pattern):
@@ -135,15 +136,16 @@ def plot_eval_bars(b0, data, out_path: Path):
         ("out_of_road_per_km", "Out-of-Road / km", 1.0, False),
         ("ret", "Episode Return", 1.0, True),
     ]
-    fig, axes = plt.subplots(2, 3, figsize=(17, 10), dpi=300)
-    x = np.arange(len(METHODS))
+    active = [(k, lbl, col) for (k, lbl, col) in METHODS if data[k]["test"] and data[k]["failure"]]
+    fig, axes = plt.subplots(2, 3, figsize=(18, 10), dpi=300)
+    x = np.arange(len(active))
     w = 0.36
-    labels = [lbl for _, lbl, _ in METHODS]
-    colors = [col for _, _, col in METHODS]
+    labels = [lbl for _, lbl, _ in active]
+    colors = [col for _, _, col in active]
 
     for ax, (field, title, scale, higher_better) in zip(axes.flat, metrics):
         t_mean, t_std, f_mean, f_std = [], [], [], []
-        for key, _, _ in METHODS:
+        for key, _, _ in active:
             t_vals = [e[field] * scale for e in data[key]["test"]]
             f_vals = [e[field] * scale for e in data[key]["failure"]]
             t_mean.append(np.mean(t_vals))
@@ -209,10 +211,10 @@ def plot_training_curves(sweep_dir: Path, out_path: Path):
             mean, std = interp_series(run_map[key], col, grid, smooth=smooth)
             if mean is None:
                 continue
-            lw = 2.4 if key in ("b2_saclag", "g_gatesac", "g_tuned") else 1.5
-            alpha_line = 0.95 if key in ("b2_saclag", "g_gatesac", "g_tuned", "b1_sac") else 0.72
+            lw = 2.4 if key in ("b2_saclag", "g_gatesac", "g_tuned", "g_v4") else 1.5
+            alpha_line = 0.95 if key in ("b2_saclag", "g_gatesac", "g_tuned", "g_v4", "b1_sac") else 0.72
             ax.plot(grid / 1000.0, mean, label=label, color=color, linewidth=lw, alpha=alpha_line)
-            if key in ("b2_saclag", "g_gatesac", "g_tuned", "a2_gate"):
+            if key in ("b2_saclag", "g_gatesac", "g_tuned", "g_v4", "a2_gate"):
                 ax.fill_between(grid / 1000.0, mean - std, mean + std, color=color, alpha=0.12)
         if ref is not None:
             ref_line = ax.axhline(ref[0], color="#333333", linestyle="--", linewidth=1.2)
@@ -242,6 +244,7 @@ def plot_diagnostics(b0, data, eval_dir: Path, out_path: Path):
         "b2_saclag": ("B2: SAC-Lag (s0)", "#1f77b4", "o-"),
         "g_gatesac": ("G: GATE-SAC (s0)", "#2ca02c", "s-"),
         "g_tuned": ("G-Tuned (512, s0)", "#0b6623", "^--"),
+        "g_v4": ("G-v4 (161D, s0)", "#00897b", "D-"),
     }
     for key, pts in ckpts.items():
         lbl, col, fmt = styles[key]
@@ -271,8 +274,11 @@ def plot_diagnostics(b0, data, eval_dir: Path, out_path: Path):
         "a3_unaware_gate": (-92, -14),
         "g_gatesac": (10, 8),
         "g_tuned": (10, -14),
+        "g_v4": (-75, -24),
     }
     for key, label, color in METHODS:
+        if not data[key]["test"] or not data[key]["failure"]:
+            continue
         tx = [e["success_rate"] * 100.0 for e in data[key]["test"]]
         fy = [e["success_rate"] * 100.0 for e in data[key]["failure"]]
         mx, sx = np.mean(tx), np.std(tx, ddof=1)
