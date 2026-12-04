@@ -251,8 +251,11 @@ class SACLag(SAC):
             obs_dim = int(self.observation_space.shape[0])
             act_dim = int(self.action_space.shape[0])
             raw_obs_dim = getattr(self.env, "raw_obs_dim", None)
-            if raw_obs_dim is None and hasattr(self.env, "envs"):
-                raw_obs_dim = getattr(self.env.envs[0], "raw_obs_dim", None)
+            if raw_obs_dim is None and hasattr(self.env, "envs") and self.env.envs:
+                e0 = self.env.envs[0]
+                raw_obs_dim = getattr(e0, "raw_obs_dim", None) or getattr(e0.unwrapped, "raw_obs_dim", None)
+            if raw_obs_dim is None and self.frame_stack > 1 and obs_dim % self.frame_stack == 0:
+                raw_obs_dim = obs_dim // self.frame_stack
             if self.model_type == "gru":
                 self.ensemble = GRUEnsemble(
                     obs_dim, act_dim, n_members=self.n_members, hidden=self.model_hidden,
