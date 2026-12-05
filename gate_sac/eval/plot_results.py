@@ -135,15 +135,16 @@ def plot_eval_bars(b0, data, out_path: Path):
         ("out_of_road_per_km", "Out-of-Road / km", 1.0, False),
         ("ret", "Episode Return", 1.0, True),
     ]
-    fig, axes = plt.subplots(2, 3, figsize=(17, 10), dpi=300)
-    x = np.arange(len(METHODS))
+    active = [(k, lbl, col) for (k, lbl, col) in METHODS if data[k]["test"] and data[k]["failure"]]
+    fig, axes = plt.subplots(2, 3, figsize=(18, 10), dpi=300)
+    x = np.arange(len(active))
     w = 0.36
-    labels = [lbl for _, lbl, _ in METHODS]
-    colors = [col for _, _, col in METHODS]
+    labels = [lbl for _, lbl, _ in active]
+    colors = [col for _, _, col in active]
 
     for ax, (field, title, scale, higher_better) in zip(axes.flat, metrics):
         t_mean, t_std, f_mean, f_std = [], [], [], []
-        for key, _, _ in METHODS:
+        for key, _, _ in active:
             t_vals = [e[field] * scale for e in data[key]["test"]]
             f_vals = [e[field] * scale for e in data[key]["failure"]]
             t_mean.append(np.mean(t_vals))
@@ -273,6 +274,8 @@ def plot_diagnostics(b0, data, eval_dir: Path, out_path: Path):
         "g_tuned": (10, -14),
     }
     for key, label, color in METHODS:
+        if not data[key]["test"] or not data[key]["failure"]:
+            continue
         tx = [e["success_rate"] * 100.0 for e in data[key]["test"]]
         fy = [e["success_rate"] * 100.0 for e in data[key]["failure"]]
         mx, sx = np.mean(tx), np.std(tx, ddof=1)

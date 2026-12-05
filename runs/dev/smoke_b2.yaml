@@ -1,3 +1,0 @@
-base: ../../configs/b2_saclag.yaml
-agent: {warmup_updates: 200}
-train: {checkpoint_every: 100000, stdout: true, log_interval: 1000}

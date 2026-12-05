@@ -10,8 +10,8 @@ One function covers every model-based method in the experiment matrix:
 Uncertainty is made unit-free with reference statistics of the *one-step* disagreement on real
 start states (EMA over rounds):  u_norm = u / median_ref.  The gate truncates a rollout when
 u_norm exceeds the running p-th percentile of that reference. In cost-aware mode, steps with
-calibrated crash probability `cost_p >= 0.5` bypass uncertainty truncation and stop further
-rollout expansion cleanly without forcibly zeroing out Bellman discounts unless `done_p > 0.5`.
+calibrated crash probability `cost_p >= hazard_threshold` bypass uncertainty truncation and stop
+further rollout expansion cleanly (and optionally zero Bellman discounts when `hazard_done=True`).
 """
 from dataclasses import dataclass
 
@@ -25,6 +25,8 @@ class RolloutConfig:
     gate: bool = False
     gate_percentile: float = 80.0
     cost_aware_gate: bool = False  # retain predicted crashes even if uncertain
+    hazard_threshold: float = 0.5  # cost_p cutoff for predicted hazard retention/termination
+    hazard_done: bool = False      # zero Bellman bootstrap on retained predicted hazards
     penalty: float = 0.0  # lambda in r - lambda * u_norm
     n_step: bool = False
     sample: bool = False
@@ -65,13 +67,13 @@ def imagine(ensemble, actor, start_obs, cfg: RolloutConfig, ref: UncertaintyRefe
             ref.update(u)
         u_norm = u / max(ref.median, 1e-12)
         keep = alive.clone()
-        pred_hazard = cost_p >= 0.5
+        pred_hazard = cost_p >= cfg.hazard_threshold
         if cfg.gate:
             uncertain = u_norm > ref.threshold
             if cfg.cost_aware_gate:
                 uncertain &= ~pred_hazard
             keep &= ~uncertain
-        done = done_p > 0.5
+        done = (done_p > 0.5) | (cfg.hazard_done & pred_hazard)
         # Keep positive driving step rewards > 0 so MOPO pessimism never makes crashing (r=0) optimal.
         rew_pen = rew - cfg.penalty * u_norm
         if cfg.penalty > 0:
