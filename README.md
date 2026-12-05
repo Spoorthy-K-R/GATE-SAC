@@ -1,206 +1,129 @@
-# GATE-SAC: Uncertainty-Gated Reinforcement Fine-Tuning for Safety-Critical Autonomous Driving
+# GATE-SAC
 
-**GATE-SAC** (*Gated Adaptive Truncation and Ensemble Soft Actor-Critic*) is a model-based, safety-constrained reinforcement learning pipeline for fine-tuning imitation-learned autonomous driving policies on safety-critical failure scenarios in **MetaDrive / ScenarioNet**.
+**Uncertainty-Gated Reinforcement Fine-Tuning for Safety-Critical Autonomous Driving**  
+CSCE 642 (Deep Reinforcement Learning), Texas A\&M University — Spoorthy Kumbashi Raghavendra & Kritika Bansal
 
-See [`GATE-SAC-project-proposal.pdf`](GATE-SAC-project-proposal.pdf) for the original proposal, [`docs/GATE-SAC-literature-survey.md`](docs/GATE-SAC-literature-survey.md) for the related-work survey, and [`docs/GATE-SAC-foundations.md`](docs/GATE-SAC-foundations.md) for background concepts.
+GATE-SAC fine-tunes a behavior-cloned (BC) driving policy on the real-world Waymo scenarios where BC fails, using MetaDrive and ScenarioNet. It pairs a 5-member dynamics ensemble with a cost-aware uncertainty gate and a safety-constrained SAC-Lagrangian agent whose cost critic learns strictly from real transitions.
 
----
+Demo comparison video on held-out Waymo scenario `#445` (B0 vs. A3 vs. GATE-SAC): [`runs/videos/waymo_scen445_b0_vs_a3_vs_g.mp4`](runs/videos/waymo_scen445_b0_vs_a3_vs_g.mp4)
 
-## Architecture Overview
+## Overview
 
-```mermaid
-flowchart LR
-    LOG["ScenarioNet / Waymo Logs"] --> EXP["Log-Tracking Expert<br/>(Pure Pursuit + Speed P-Ctrl)"]
-    EXP -->|"DART noisy rollouts"| DEMOS["Expert Demos (.npz)"]
-    DEMOS --> BC["Behavior Cloning Actor (B0)<br/>3x256 Squashed Gaussian MLP"]
-    BC --> MINE["Failure Miner<br/>(crash / off-road / <80% route)"]
-    MINE -->|"failure + train splits"| ENV["GateEnv (MetaDrive ScenarioEnv)"]
-    BC -->|"actor init + BC reg"| SAC["SACLag Learner<br/>(Actor + Twin Q + Twin Qc + λ_c)"]
-    DEMOS -->|"seed replay"| RB["CostReplayBuffer (Real)"]
-    ENV <-->|"real steps + cost/km"| SAC
-    ENV --> RB
-    RB --> ENS["4-MLP Probabilistic Ensemble<br/>(Δs, r, cost, done + disagreement u)"]
-    ENS --> GATE["Imagined Rollouts (rollout.py)<br/>Percentile / Cost-Aware Gate + MOPO Penalty + n-step TD"]
-    GATE -->|"95% imagined + 5% real"| SAC
-```
+1. **Demonstrations (`gate_sac/envs/expert.py`, `gate_sac/bc/collect.py`):** A closed-loop pure-pursuit + speed catch-up expert recovers steering and throttle commands from pose-only Waymo logs (98.2% success on 330 train scenes) and collects 10 passes per scene with DART noise ($\sigma=0.1$).
+2. **BC & failure mining (`gate_sac/bc/`):** A 3×256 Gaussian MLP (`B0`) is trained on the demonstrations and evaluated on the training split to identify 107 failure scenes, which are sampled 70% of the time during RL.
+3. **Cost-aware uncertainty gate (`gate_sac/models/ensemble.py`, `gate_sac/agents/rollout.py`):** Five 4×256 MLPs (top-3 elites) branch short imagined rollouts ($H \le 5$). Rollouts stop when normalized ensemble disagreement exceeds a running 80th-percentile threshold, except when a crash is predicted ($\hat{p}^c \ge 0.5$), keeping rare hazard warnings before terminating expansion.
+4. **Safety-constrained SAC (`gate_sac/agents/sac_lag.py`):** Reward critics train on mixed real/imagined batches (50% → 85% real), while twin cost critics train and are queried strictly on real data. A PI controller ($K_d=0$, budget 0.15/episode) updates $\lambda_c$, and a decaying BC anchor keeps nominal driving stable.
 
-### Key Design Choices
-1. **Action Labels Without Inverse Dynamics (`gate_sac/envs/expert.py`):** Real driving logs (Waymo / nuScenes) contain poses and velocities rather than `[steer, throttle]` commands. `LogTrackingExpert` closes the loop inside MetaDrive using pure-pursuit steering on the nearest lookahead waypoint plus proportional speed control, producing physics-consistent `(obs, expert_action)` pairs with optional DART-style Gaussian execution noise for recovery coverage.
-2. **Reward–Cost Separation (`gate_sac/envs/scenario_env.py`):** Task reward is strictly progress-focused (`r = progress + speed - lane_deviation + success_bonus`, with **zero** terminal crash penalty). Collisions and road departures enter exclusively through the binary cost signal `c ∈ {0, 1}`, twin pessimistic cost critics `max(Qc1, Qc2)`, and Lagrange multiplier `λ_c` updated via dual ascent on **real** windowed `(collisions + out_of_road) / km`.
-3. **Preventing Actor Unlearning (`gate_sac/agents/sac_lag.py`):** Because Behavior Cloning trains an identical SB3 `SACPolicy` actor (`[256, 256, 256]`), its weights load directly into `SACLag`. To prevent randomly initialized critics from overwriting BC skills, the actor and entropy temperature are frozen for `warmup_updates` gradient steps while critics warm up on demo-seeded replay data, followed by a linearly annealed BC regularizer `β · ||π(s) - π_BC(s)||²`.
-4. **Scale-Free Gating, MOPO Pessimism & n-Step Targets (`gate_sac/agents/rollout.py`):** One-step ensemble disagreement `u(s, a)` on real start states sets an EMA reference median and `gate_percentile` threshold (`u_norm = u / median_ref`). Imagined rollouts truncate dynamically when `u_norm > threshold` (with an optional `cost_aware_gate` mode that retains high-uncertainty transitions as terminal `cost = 1` events if `cost_prob >= 0.5`), penalize surviving rewards by `r - penalty · u_norm`, and compute Dreamer-SAC *n*-step targets over the surviving rollout length.
+### Main Results (Waymo 8-Shard Test & Failure Splits, 3 Seeds × 150k Steps)
+
+| Method | Test Success (%) | Test OOR / km | Failure Recovery (%) | Failure OOR / km |
+|---|---:|---:|---:|---:|
+| B0 Behavior Cloning | 50.0 | 0.12 | 0.9 | 0.50 |
+| B1 SAC (unconstrained) | 44.7 ± 6.1 | 0.86 ± 0.27 | 27.4 ± 3.8 | 1.07 ± 0.43 |
+| B2 SAC-Lagrangian (model-free) | **55.3 ± 7.5** | 0.63 ± 0.16 | 35.5 ± 11.5 | 0.89 ± 0.31 |
+| B3 MBPO ($H=3$ / $H=5$) | 49.6 / 48.0 | 0.97 / 0.60 | 37.7 / 34.3 | 0.87 / 0.87 |
+| A1 Penalty only | 47.6 ± 3.2 | 0.79 ± 0.10 | 36.1 ± 5.5 | 0.72 ± 0.20 |
+| A2 Gate only | 48.0 ± 1.4 | 0.49 ± 0.06 | **42.1 ± 3.2** | 0.54 ± 0.42 |
+| A3 Gate + penalty (cost-unaware) | 43.9 ± 7.4 | 1.26 ± 1.04 | 35.8 ± 8.5 | 1.11 ± 0.93 |
+| **G GATE-SAC (Ours)** | 49.6 ± 1.9 | **0.33 ± 0.19** | 40.5 ± 5.6 | **0.51 ± 0.28** |
+| G-T GATE-SAC (round 4, width 512) | 50.8 ± 3.5 | 0.81 ± 0.50 | 34.3 ± 4.6 | 1.07 ± 0.48 |
 
 ---
 
-## Environment Setup
+## Folder Structure
 
-### Option A: Existing Conda Environment (TAMU Server / Lab Machine)
-If the `ssl` conda environment is already provisioned:
-```bash
-conda activate ssl
+```text
+.
+├── run_local.sh          # Executable runner for local eval, demo, and plotting (no HPRC)
+├── requirements.txt      # Python dependencies (Python 3.10 or 3.11)
+├── gate_sac/
+│   ├── train.py          # RL / GATE-SAC training CLI
+│   ├── envs/             # MetaDrive wrappers (scenario_env.py) and expert controller (expert.py)
+│   ├── data/             # Train/test/failure split generator (splits.py)
+│   ├── bc/               # Demo collection (collect.py), BC training (train_bc.py), failure mining
+│   ├── models/           # Probabilistic MLP/GRU dynamics ensemble (ensemble.py)
+│   ├── agents/           # SAC-Lagrangian learner (sac_lag.py) and gated rollouts (rollout.py)
+│   └── eval/             # Closed-loop eval (evaluate.py), plotting (plot_results.py), video recorder
+├── configs/              # YAML configs for base SAC, world model, and each ablation
+├── splits/               # Frozen scenario split JSONs (waymo.json, highway.json, nuscenes_sample.json)
+├── runs/
+│   ├── bc/               # Pre-trained 3-frame Behavior Cloning policy (actor.pt)
+│   ├── sweep/            # Final trained checkpoints (27 runs: 9 methods x 3 seeds)
+│   ├── eval/             # Closed-loop test, failure, and checkpoint evaluation JSONs (71 files)
+│   ├── hw/               # Procedural highway pilot runs and evals
+│   └── videos/           # Side-by-side scenario #445 comparison video & GIF
+├── scripts/hprc/         # SLURM scripts for TAMU HPRC sweeps
+└── docs/                 # Proposal, literature survey, round-by-round analysis notes, and figures
 ```
 
-### Option B: Fresh Setup (Local macOS/Linux or TAMU HPRC)
-> **Note:** `metadrive-simulator==0.4.3` requires **Python 3.10 or 3.11** (Python 3.12+ is unsupported by MetaDrive 0.4.x).
+---
+
+## Running Locally (Without HPRC)
+
+MetaDrive 0.4.3 requires **Python 3.10 or 3.11** (Python 3.12+ is not supported).
+
+### 1. Setup
 
 ```bash
-conda create -n ssl python=3.10 -y
-conda activate ssl
+python3.11 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
 
-pip install metadrive-simulator==0.4.3 stable-baselines3==2.9.0 gymnasium torch numpy scipy scikit-learn pyyaml tensorboard tqdm
-pip install git+https://github.com/metadriverse/scenarionet.git
-
-# Pull MetaDrive assets (includes 3 Waymo and 10 nuScenes sample scenarios)
+# Download MetaDrive assets (includes 3 Waymo and 10 nuScenes sample scenes)
 python -m metadrive.pull_asset
 ```
 
----
+### 2. Quick Run (`./run_local.sh`)
 
-## Repository Layout
-
-| Path | Description |
-|---|---|
-| [`gate_sac/envs/scenario_env.py`](gate_sac/envs/scenario_env.py) | `GateScenarioEnv` (decoupled progress/lane reward & crash termination) and `GateEnv` wrapper (split sampling + per-km episode safety metrics). |
-| [`gate_sac/envs/expert.py`](gate_sac/envs/expert.py) | `LogTrackingExpert`: pure-pursuit lateral + proportional speed controller tracking logged human trajectories. |
-| [`gate_sac/data/splits.py`](gate_sac/data/splits.py) | Builds deterministic `train` / `test` / `failure` JSON splits, filtering out stationary ego scenarios (`moving_distance < 20m`). |
-| [`gate_sac/bc/collect.py`](gate_sac/bc/collect.py) | Collects clean + DART-noisy expert rollouts (`obs`, `expert_action`, `action`, `reward`, `cost`, `next_obs`, `terminated`, `truncated`). |
-| [`gate_sac/bc/train_bc.py`](gate_sac/bc/train_bc.py) | Trains the **B0** Behavior Cloning policy (an SB3 squashed-Gaussian SAC actor, `3×256` MLP) using NLL + mean-action MSE. |
-| [`gate_sac/bc/mine_failures.py`](gate_sac/bc/mine_failures.py) | Evaluates the BC actor across `train` scenarios and populates `splits["failure"]` (crash, off-road, or `< 80%` route completion). |
-| [`gate_sac/models/ensemble.py`](gate_sac/models/ensemble.py) | Vectorized 4-member probabilistic MLP ensemble (`4×256` SiLU) with bootstrap resampling, Gaussian NLL (`Δs, r`), weighted BCE (`cost, done`), holdout early stopping, and epistemic disagreement `u`. |
-| [`gate_sac/agents/rollout.py`](gate_sac/agents/rollout.py) | Branched ensemble imagination: `UncertaintyReference` EMA calibration, percentile & cost-aware gating, MOPO reward penalty, and *n*-step target backups. |
-| [`gate_sac/agents/sac_lag.py`](gate_sac/agents/sac_lag.py) | `SACLag` (subclasses SB3 `SAC`) + `CostReplayBuffer`: twin pessimistic cost critics, `λ_c` dual ascent on real cost/km, critic warm-up, annealed BC loss, and real/imagined batch mixing. |
-| [`gate_sac/train.py`](gate_sac/train.py) | CLI entry point for training one method config × random seed, saving periodic checkpoints and `progress.csv` / TensorBoard logs. |
-| [`gate_sac/eval/evaluate.py`](gate_sac/eval/evaluate.py) | Closed-loop deterministic evaluation for `--expert`, `--bc`, or `--model` checkpoints on any split (`test`, `train`, `failure`). |
-| [`configs/`](configs/) | Hierarchical YAML configs defining `base.yaml`, `model_base.yaml`, and all experiment matrix methods. |
-| [`scripts/hprc/sweep.slurm`](scripts/hprc/sweep.slurm) | SLURM job-array script (`9 configs × 5 seeds = 45` GPU jobs) for TAMU HPRC. |
-| [`docs/`](docs/) | Project documentation: foundations guide, implementation plan, literature survey, and BibTeX references. |
-
----
-
-## Experiment Matrix (`configs/`)
-
-| ID | Config / Artifact | World Model | Horizon $H$ | Gate | MOPO Penalty | Lagrangian (`λ_c`) | Purpose |
-|---|---|---|---|---|---|---|---|
-| **B0** | `runs/bc/actor.pt` | – | – | – | – | – | Imitation Learning floor (Behavior Cloning only) |
-| **B1** | [`configs/b1_sac.yaml`](configs/b1_sac.yaml) | – | – | – | – | – | Model-free SAC fine-tuning floor (UTD = 1) |
-| **B2** | [`configs/b2_saclag.yaml`](configs/b2_saclag.yaml) | – | – | – | – | ✓ | Isolates the Constrained MDP safety layer (model-free) |
-| **B3** | [`configs/b3_mbpo_h{1,3,5,7}.yaml`](configs/b3_mbpo_h5.yaml) | ✓ (4 MLPs) | Fixed `{1,3,5,7}` | – | – | ✓ | Fixed-horizon MBPO benchmark (sweep $H$, compare against best) |
-| **A1** | [`configs/a1_penalty.yaml`](configs/a1_penalty.yaml) | ✓ (4 MLPs) | Fixed `5` | – | `0.5` | ✓ | Ablation: MOPO uncertainty penalty without truncation |
-| **A2** | [`configs/a2_gate.yaml`](configs/a2_gate.yaml) | ✓ (4 MLPs) | Adaptive (`≤ 5`) | 80th pct | `0.0` | ✓ | Ablation: Running-percentile gate without reward penalty |
-| **G** | [`configs/g_gatesac.yaml`](configs/g_gatesac.yaml) | ✓ (4 MLPs) | Adaptive (`≤ 5`) | 80th pct | `0.5` | ✓ | **Proposed GATE-SAC** (gate + MOPO penalty + Lagrangian SAC) |
-
-> **Cost-Aware Gate Ablation:** `gate_sac/agents/rollout.py` also supports `cost_aware_gate: true` (retaining uncertain transitions with predicted crash probability `≥ 0.5` as terminal `cost = 1` transitions instead of dropping them). Add an `a3` / `g_cost_aware` YAML override to compare cost-unaware vs. cost-aware truncation.
-
----
-
-## End-to-End Pipeline
-
-### 1. Create Scenario Splits
-Use `nuscenes` (10 bundled scenarios) or `waymo` (3 bundled scenarios) ONLY for quick local smoke tests; point `--data` to a converted ScenarioNet Waymo directory for actual experiments:
 ```bash
-DATA=nuscenes                     # or ~/data/waymo_sn for real experiments
-S=splits/dev.json
+# Evaluate bundled pre-trained policies (B0, B2, A3, G) on MetaDrive's 3 Waymo sample scenes (~20s)
+./run_local.sh eval
 
-python -m gate_sac.data.splits --data $DATA --out $S --test-frac 0.25 --min-ego-distance 20.0
+# Run the full local pipeline end-to-end on MetaDrive's 10 nuScenes scenes (~1 min)
+# (splits -> DART demos -> BC -> failure mining -> GATE-SAC fine-tuning -> eval)
+./run_local.sh demo
+
+# Regenerate the Waymo benchmark tables and figures from runs/eval and runs/sweep (~5s)
+./run_local.sh plots
 ```
 
-### 2. Verify Expert & Collect Demonstrations
-```bash
-# Optional: check clean log-tracking expert performance first
-python -m gate_sac.eval.evaluate --splits $S --split train --expert
+### 3. Running Individual Modules
 
-# Collect 1 clean pass + (N-1) DART-noisy passes per training scenario
-python -m gate_sac.bc.collect --splits $S --split train \
-    --episodes-per-scenario 10 --noise-std 0.1 --out runs/demos.npz
+```bash
+# Create splits (accepts 'nuscenes', 'waymo', 'highway', or a local ScenarioNet Waymo path)
+python -m gate_sac.data.splits --data nuscenes --out splits/local.json --test-frac 0.25
+
+# Collect 3-frame DART demonstrations
+python -m gate_sac.bc.collect --splits splits/local.json --split train \
+    --config configs/g_gatesac.yaml --episodes-per-scenario 5 --noise-std 0.1 \
+    --out runs/local_demo/demos.npz
+
+# Train Behavior Cloning (B0) and mine failure scenes
+python -m gate_sac.bc.train_bc --demos runs/local_demo/demos.npz \
+    --config configs/g_gatesac.yaml --epochs 20 --seed 0 --out runs/local_demo/bc/actor.pt
+python -m gate_sac.bc.mine_failures --splits splits/local.json \
+    --config configs/g_gatesac.yaml --bc runs/local_demo/bc/actor.pt
+
+# Train GATE-SAC (swap --config for b1_sac.yaml, b2_saclag.yaml, a1..a3, g_tuned.yaml)
+python -m gate_sac.train --config configs/g_gatesac.yaml --splits splits/local.json \
+    --demos runs/local_demo/demos.npz --bc runs/local_demo/bc/actor.pt \
+    --seed 0 --total-steps 2000 --out runs/local_demo/g_s0
+
+# Evaluate a saved checkpoint (must run in a separate process from training)
+python -m gate_sac.eval.evaluate --splits splits/local.json --split test \
+    --model runs/local_demo/g_s0/model_final.zip --out runs/local_demo/eval_test.json
+
+# Render a side-by-side top-down driving video
+python -m gate_sac.eval.record_video --data waymo --scenarios 0 1 2 \
+    --config configs/g_gatesac.yaml --bc runs/bc/actor.pt --out-dir runs/local_demo/videos
 ```
 
-### 3. Train Behavior Cloning Policy (Baseline B0) & Evaluate
-```bash
-python -m gate_sac.bc.train_bc --demos runs/demos.npz --epochs 50 --seed 0 --out runs/bc/actor.pt
+### Full Waymo Dataset & HPRC (Optional)
 
-mkdir -p runs/eval
-python -m gate_sac.eval.evaluate --splits $S --split test --bc runs/bc/actor.pt --out runs/eval/b0_test.json
-```
+To reproduce the full 412-scene Waymo benchmark, download 8 shards of Waymo Open Motion Dataset v1.2.0 (`training_20s`), convert them with `scenarionet` (`python -m scenarionet.convert_waymo`), point `"data_dir"` in `splits/waymo.json` to the converted directory, and run Steps 2–6 above or submit the SLURM scripts in `scripts/hprc/`.
 
-### 4. Mine BC Failure Scenarios
-Runs the BC policy across `splits["train"]` and records scenarios with crashes, road departures, or `< 80%` route completion into `splits["failure"]` (sampled with probability `failure_frac: 0.7` during RL):
-```bash
-python -m gate_sac.bc.mine_failures --splits $S --bc runs/bc/actor.pt --min-route-completion 0.8
-```
+### Notes
 
-### 5. Train RL / GATE-SAC
-```bash
-python -m gate_sac.train \
-    --config configs/g_gatesac.yaml \
-    --splits $S \
-    --demos runs/demos.npz \
-    --bc runs/bc/actor.pt \
-    --seed 0 \
-    --out runs/G_s0
-```
-*Tip:* Pass `--total-steps 2000` for a quick smoke test before launching 100k-step runs.
-
-### 6. Evaluate Trained Checkpoints (Separate Process)
-`CheckpointCallback` writes intermediate checkpoints named `model_<N>_steps.zip` plus `model_final.zip` at completion:
-```bash
-# Evaluate final model on held-out test scenarios and on training failure scenarios
-python -m gate_sac.eval.evaluate --splits $S --split test \
-    --model runs/G_s0/model_final.zip --out runs/eval/G_s0_test.json
-
-python -m gate_sac.eval.evaluate --splits $S --split failure \
-    --model runs/G_s0/model_final.zip --out runs/eval/G_s0_failure.json
-
-# Evaluate an intermediate checkpoint (note the `_steps.zip` suffix from SB3)
-python -m gate_sac.eval.evaluate --splits $S --split test \
-    --model runs/G_s0/model_10000_steps.zip
-```
-
----
-
-## Importing Real Waymo Scenarios & Running on TAMU HPRC
-
-### Converting Waymo Open Motion Dataset
-1. Register for the [Waymo Open Dataset](https://waymo.com/open/) and download Motion dataset `scenario/*.tfrecord*` shards (e.g., 200–500 scenarios for tractable training/testing).
-2. Create a **separate** conversion environment with TensorFlow and `waymo-open-dataset` (kept separate from `ssl` to avoid protobuf/CUDA conflicts):
-   ```bash
-   python -m scenarionet.convert_waymo \
-       -d $SCRATCH/data/waymo_sn \
-       --raw_data_path $SCRATCH/waymo_tfrecords \
-       --num_workers 8
-   ```
-3. Generate splits and run Steps 2–4 once on the converted database to produce `splits/waymo.json`, `runs/demos.npz`, and `runs/bc/actor.pt`:
-   ```bash
-   python -m gate_sac.data.splits --data $SCRATCH/data/waymo_sn --out splits/waymo.json --test-frac 0.2
-   ```
-
-### Launching the HPRC SLURM Sweep
-1. Ensure the `logs/` directory exists (`mkdir -p logs` — SLURM silently fails if the `--output` directory is missing).
-2. Update `SPLITS`, `DEMOS`, `BC`, and `conda.sh` paths inside [`scripts/hprc/sweep.slurm`](scripts/hprc/sweep.slurm) to point to `$SCRATCH` (avoid filling `$HOME` quota with 45 × `.zip` checkpoints).
-3. Submit the 45-job array (`9 configs × 5 seeds`):
-   ```bash
-   sbatch scripts/hprc/sweep.slurm
-   ```
-
----
-
-## Logged Metrics
-
-Training writes both `progress.csv` and TensorBoard event files under `--out`:
-- **Safety & Driving (`episode/*`):** `ret`, `cost`, `cost_per_km_window`, `success`, `crash`, `out_of_road`, `route_completion`, `avg_speed_kmh`
-- **SAC-Lagrangian (`train/*`):** `critic_loss`, `cost_critic_loss`, `actor_loss`, `bc_loss`, `bc_beta`, `lambda_c`, `ent_coef`, `q`, `qc`, `n_updates`
-- **World Model & Gate (`model/*`):** `holdout_mse`, `epochs`, `updates`, `transitions`, `mean_length`, `truncation_rate`, `u_norm_mean`, `threshold`, `imagined_cost`
-
----
-
-## Important Conventions & Gotchas
-
-- **Steering Sign Convention:** In MetaDrive, action dimension 0 is **`+1.0 = full left`** (counter-clockwise) and **`-1.0 = full right`**, and dimension 1 is `+1.0 = full throttle`, `-1.0 = full brake` *(note: the original proposal PDF stated the opposite sign for left/right steering)*.
-- **Single Simulator Per Process:** MetaDrive's Panda3D engine allows only **one** environment instance per Python process. Never instantiate a second `GateEnv` for in-training evaluation callbacks; always evaluate saved `.zip` checkpoints in a separate process via `gate_sac.eval.evaluate`.
-- **Gradient Updates vs. Env Steps:** `warmup_updates` (`5000`) and `bc_reg_anneal_updates` (`50000`) in `configs/base.yaml` count **gradient steps** (`_n_updates`), not environment steps. Because model-based configs set `gradient_steps: 10` while model-free configs set `gradient_steps: 1`, warm-up and BC annealing finish 10× earlier in environment steps for model-based runs unless scaled proportionally.
-- **Checkpoint Contents:** `.zip` checkpoints store the SB3 policy (actor + reward critics) and `cost_critic`, which is everything needed by `gate_sac.eval.evaluate`. They exclude `ensemble`, `lambda_c`, and `unc_ref`, so checkpoints are intended for evaluation rather than mid-run training resumption.
-- **Output Parent Directories:** When passing `--out path/to/result.json` to `gate_sac.eval.evaluate`, ensure `path/to/` already exists (`mkdir -p path/to`).
-
-
-
-## DEMOS FILE
-https://drive.google.com/drive/folders/1G71xcp3aTmtz-A04zoTVq24vtxfd-8AJ?usp=sharing
+- MetaDrive allows only one simulator instance per Python process; always evaluate saved `.zip` checkpoints via `gate_sac.eval.evaluate` in a separate process.
+- Steering convention: `+1.0` = left, `-1.0` = right; throttle/brake: `+1.0` = full throttle, `-1.0` = full brake.

@@ -1,6 +1,6 @@
 # Complete Analysis of the 45-Run TAMU HPRC Experiment Matrix
 
-All **45 training runs** (`9 configs × 5 seeds × 100,000 steps`) in [runs/sweep/](file:///Users/spoorthy/Documents/SEM%20III/DRL/GATE-SAC-DRL-project/runs/sweep) and **90 closed-loop evaluation JSON files** (`45 test + 45 failure`) in [runs/eval/](file:///Users/spoorthy/Documents/SEM%20III/DRL/GATE-SAC-DRL-project/runs/eval) have been analyzed.
+All **45 training runs** (`9 configs × 5 seeds × 100,000 steps`) in [`runs/sweep/`](../runs/sweep) and **90 closed-loop evaluation JSON files** (`45 test + 45 failure`) in [`runs/eval/`](../runs/eval) have been analyzed.
 
 ---
 
@@ -61,34 +61,22 @@ All **45 training runs** (`9 configs × 5 seeds × 100,000 steps`) in [runs/swee
 - **Gate (`A2`) vs. Penalty (`A1`):** Comparing the ablations directly, **`A2 (Gate Only)` achieves 3× the test success rate of `A1 (Penalty Only)` (`14.88%` vs. `4.88%`, reaching `36.59%` on seed 1) and 34% lower cost/km (`29.28` vs. `44.51/km`)**.
 
 #### 3. Why Model-Based Imagination (`B3`, `A1`, `A2`, `G`) Collapsed After Step 5,000 (`training_curves_45runs.png`)
-Looking at the bottom two panels of `training_curves_45runs.png` (`train/q` and `train/qc`), two compounding interactions in [sac_lag.py](file:///Users/spoorthy/Documents/SEM%20III/DRL/GATE-SAC-DRL-project/gate_sac/agents/sac_lag.py) and [rollout.py](file:///Users/spoorthy/Documents/SEM%20III/DRL/GATE-SAC-DRL-project/gate_sac/agents/rollout.py) explain why every model-based curve drops sharply right when warmup ends at step 5,000:
+Looking at the bottom two panels of `training_curves_45runs.png` (`train/q` and `train/qc`), two compounding interactions in [`sac_lag.py`](../gate_sac/agents/sac_lag.py) and [`rollout.py`](../gate_sac/agents/rollout.py) explain why every model-based curve drops sharply right when warmup ends at step 5,000:
 
 1. **Root Cause 1 — Pessimistic Cost Critic Overestimation on `100×`-Weighted Imagined Costs (`train/qc` panel):**
    - In `runs/demos.npz` (`289,813` transitions), crashes are extremely rare (`cost.mean() = 0.0001`).
-   - Because [ensemble.py](file:///Users/spoorthy/Documents/SEM%20III/DRL/GATE-SAC-DRL-project/gate_sac/models/ensemble.py#L74-L75) trains the cost head with `pos_weight = 100` and [sac_lag.py](file:///Users/spoorthy/Documents/SEM%20III/DRL/GATE-SAC-DRL-project/gate_sac/agents/sac_lag.py#L208) applies pessimistic maximization `th.max(qc1, qc2)` across **95% imagined transitions (`real_ratio: 0.05`)** at `UTD = 10`, `train/qc` during the 5,000-step warmup inflates to **`2.0–8.0`** (compared to **`0.03`** on real data in `B2`!).
-   - This directly confirms **Finding T5** from [GATE-SAC-implementation-plan.md](file:///Users/spoorthy/Documents/SEM%20III/DRL/GATE-SAC-DRL-project/docs/GATE-SAC-implementation-plan.md#L41): *"Imagined costs are weak. Don't trust the Lagrangian on imagined costs alone."*
+   - Because [`ensemble.py`](../gate_sac/models/ensemble.py) trains the cost head with `pos_weight = 100` and [`sac_lag.py`](../gate_sac/agents/sac_lag.py) applies pessimistic maximization `th.max(qc1, qc2)` across **95% imagined transitions (`real_ratio: 0.05`)** at `UTD = 10`, `train/qc` during the 5,000-step warmup inflates to **`2.0–8.0`** (compared to **`0.03`** on real data in `B2`!).
    - Furthermore, because `n_step: true` bootstraps $\max(Q_{c1}, Q_{c2})$ only at the *end* of an $H$-step rollout (discounted by $\gamma^H$), shorter rollouts ($H=1$ and gated rollouts) apply the maximization-biased bootstrap operator more frequently per imagined step than $H=7$, which is why `B3 (H=7)` suffered the least $Q_c$ inflation (`train/qc` lowest among `B3`) and achieved `31.71%` test success.
 
 2. **Root Cause 2 — Negative Per-Step Imagined Reward ("Early-Termination Trap") When `penalty = 0.5` (`train/q` panel):**
    - In `runs/demos.npz`, the average single-step driving reward is **`0.872`**.
    - In `A1` and `G`, subtracting the MOPO penalty `0.5 * u_norm` (where `u_norm` averages `1.2–2.5` across rollout steps) makes the net per-step imagined reward **negative**, driving `train/q` to **`-20 to -30`** (whereas `train/q` is **`+54`** in `B1`/`B2`).
-   - Because [GateScenarioEnv](file:///Users/spoorthy/Documents/SEM%20III/DRL/GATE-SAC-DRL-project/gate_sac/envs/scenario_env.py#L24) sets `terminal_penalty = 0.0` (so crashing/going off-road gives `0` terminal reward penalty), a negative $Q$-function teaches the policy that **terminating the episode immediately on step 10 (`6.9%` route completion) avoids accumulating 150 steps of negative imagined rewards**.
+   - Because [`GateScenarioEnv`](../gate_sac/envs/scenario_env.py) sets `terminal_penalty = 0.0` (so crashing/going off-road gives `0` terminal reward penalty), a negative $Q$-function teaches the policy that **terminating the episode immediately on step 10 (`6.9%` route completion) avoids accumulating 150 steps of negative imagined rewards**.
 
 ---
 
-## 3. Two Ways to Use These Results in Your Final Report
+## 3. Planned Fixes for Round 2 (v2)
 
-You are in a strong position either way:
-
-### Path A: Write the Report Directly From These 45 Completed Runs (Zero Extra HPRC Compute Needed)
-- Your 45-run experiment matrix provides a complete, honest empirical study:
-  1. **Demonstrates a huge RL safety & performance gain (`B0` $\rightarrow$ `B1` $\rightarrow$ `B2`):** `35.4%` $\rightarrow$ `53.4%` $\rightarrow$ **`60.5%` test success** (`46.3%` failure-set recovery, `-45%` collisions/km, `-63%` out-of-road/km).
-  2. **Validates the Scale-Free Percentile Gate (`A2` vs `A1`):** Proves the running-percentile gate truncates `~34%` of rollouts reliably and outperforms fixed-penalty MOPO (`A1`) by `3×`.
-  3. **Provides a Deep Diagnostic Ablation of Model-Based Constrained RL (`train/q` and `train/qc` curves):** Empirically proves why combining `pos_weight`-inflated imagined costs with pessimistic $\max(Q_{c1}, Q_{c2})$ and zero-terminal-penalty MOPO reward subtraction causes early-termination collapse.
-
-### Path B: Optional 3-Line Fix to Re-Run Just `G (GATE-SAC)` (5 Seeds = 5 Jobs on HPRC) So `G` Also Beats `B2 (60.5%)`
-If you want your proposed **`G (GATE-SAC)`** bar to also sit at the top of the chart above `B2 (60.5%)`, we only need 3 small changes:
-1. **Train `cost_critic` on real replay buffer batches** (`real_b = self.replay_buffer.sample_lag(batch_size)`) instead of `95%` imagined costs (keeps `train/qc ≈ 0.10` like `B2`).
-2. **Clamp the MOPO-penalized step reward at `0.0`** (`torch.maximum(rew - cfg.penalty * u_norm, torch.zeros_like(rew))` with `penalty: 0.1`) so uncertainty reduces progress reward without ever making survival on the road have negative return (`train/q > 0`).
-3. **Set `real_ratio: 0.5`** (50% real + 50% gated imagined data, `gradient_steps: 2`) so imagined rollouts accelerate critic learning without drowning out real transitions.
-*(Running just the 5 seeds of `g_gatesac` `--array=40-44` with `gradient_steps: 2` takes only ~1.5 hours on 5 A100 GPUs on Grace!)*
+1. **Train `cost_critic` strictly on real replay batches** instead of `95%` imagined costs.
+2. **Clamp the MOPO-penalized step reward** so positive driving progress stays positive (`penalty: 0.1`), eliminating the early-termination trap.
+3. **Raise `real_ratio` to `0.5` and lower `gradient_steps` from `10` to `2`** so imagined rollouts do not amplify model bias or entropy divergence.

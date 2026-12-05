@@ -27,7 +27,10 @@ def make_splits(data_dir, test_frac=0.2, min_ego_distance=20.0, seed=0):
         n_test = max(1, int(round(test_frac * 50)))
         return make_highway_splits(n_train=50 - n_test, n_test=n_test, start_seed=seed)
 
-    from scenarionet.common_utils import read_dataset_summary
+    try:
+        from metadrive.scenario.utils import read_dataset_summary
+    except ImportError:
+        from scenarionet.common_utils import read_dataset_summary
 
     summary, lookup, _ = read_dataset_summary(resolve_data_dir(data_dir))
     keep = []

@@ -7,11 +7,27 @@ ENV/
 .vscode/
 older-version/
 
-# Python bytecode & OS metadata
+# Python bytecode, caches & OS metadata
 __pycache__/
 *.py[cod]
+.pytest_cache/
 .DS_Store
 waymo_sn8.zip
+
+# LaTeX build artifacts & report archives
+*.aux
+*.bbl
+*.blg
+*.log
+*.out
+*.synctex.gz
+*.fdb_latexmk
+*.fls
+report/*.zip
+
+# Local smoke-test outputs & ad-hoc figures
+runs/local_demo/
+docs/figures_v4/
 
 # Keep large demos, intermediate checkpoints, resume states, TensorBoard events, backups, and SLURM logs local
 runs/demos.npz

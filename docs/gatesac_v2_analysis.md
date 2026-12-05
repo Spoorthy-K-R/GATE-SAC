@@ -117,7 +117,7 @@ Two coupled mechanisms explain the late-stage drop:
 
 ## 4. Comprehensive v3 Performance & Scaling Plan
 
-Assuming compute is unconstrained, the goal of **v3** is not merely to patch `60k -> 100k` stability, but to push **GATE-SAC** to a decisive margin above `B2 (SAC-Lag)` in **both sample efficiency and final closed-loop success & safety** across a strong multi-seed benchmark.
+The goal of **v3** is to resolve the `60k -> 100k` instability and test whether **GATE-SAC** can improve over `B2 (SAC-Lag)` in sample efficiency, closed-loop success, and safety across multiple seeds.
 
 ### Step 1 — Commit v2 & Establish the `50k` Pre-Collapse Benchmark
 - Commit [`gatesac_v2_analysis.md`](gatesac_v2_analysis.md), [`gatesac_v2_training_comparison.png`](figures/gatesac_v2_training_comparison.png), [`gatesac_v2_eval_comparison.png`](figures/gatesac_v2_eval_comparison.png), and the synced `g_gatesac_s0` artifacts on `hprc-initial-sweep` as the **v2** reference point.
