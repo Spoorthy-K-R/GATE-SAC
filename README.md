@@ -11,19 +11,26 @@
 ## Architecture Overview
 
 ```mermaid
-flowchart LR
-    LOG["Waymo / ScenarioNet Logs<br/>(412 valid scenes)"] --> EXP["Log-Tracking Expert<br/>(Pure Pursuit + Catch-Up)"]
-    EXP -->|"DART noisy rollouts"| DEMOS["Expert Demos<br/>(580k transitions, 3-frame)"]
-    DEMOS --> BC["Behavior Cloning (B0)<br/>3×256 Squashed Gaussian MLP"]
-    BC --> MINE["Failure Miner<br/>(107 / 330 train scenes)"]
-    MINE -->|"70% failure / 30% train"| ENV["GateEnv (MetaDrive)<br/>483-D stacked obs"]
-    BC -->|"actor init + BC anchor"| SAC["SACLag Learner<br/>Twin Q + Real-Only Twin Qc + PI λ_c"]
-    DEMOS -->|"seed 750k buffer"| RB["CostReplayBuffer (Real)"]
-    ENV <-->|"real steps + ep cost"| SAC
-    ENV --> RB
-    RB --> ENS["5-MLP Ensemble (top-3 elites)<br/>Δs, r, calibrated cost, done + u"]
-    ENS --> GATE["Cost-Aware Gated Rollouts<br/>80th pct gate, λ_u = 0.05, H ≤ 5"]
-    GATE -->|"mixed 50%→85% real"| SAC
+flowchart TB
+    subgraph S1["1. Offline Setup"]
+        direction LR
+        LOGS["Waymo Logs<br/>(412 scenes)"] --> EXP["Log-Tracking Expert<br/>+ DART Noise (580k)"]
+        EXP --> BC["Behavior Cloning (B0)<br/>3×256 MLP"]
+        BC --> MINE["Failure Mining<br/>(107 / 330 train scenes)"]
+    end
+
+    subgraph S2["2. Online Safe Model-Based Fine-Tuning"]
+        direction LR
+        ENS["5-MLP Ensemble<br/>(top-3 elites)"] --> GATE["Cost-Aware Gate<br/>(H ≤ 5, 80th pct)"]
+        GATE -->|"imagined"| SAC["SAC-Lagrangian<br/>(twin Q, real-only Qc, λ_c)"]
+        SAC -->|"actions"| ENV["MetaDrive Closed Loop<br/>(70% failure scenes)"]
+        ENV -->|"real data"| SAC
+        SAC -.->|"buffered real data"| ENS
+    end
+
+    EXP -.->|"seed buffer"| SAC
+    BC -->|"init + BC anchor"| SAC
+    MINE --> ENV
 ```
 
 ---
